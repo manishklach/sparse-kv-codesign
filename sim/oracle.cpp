@@ -11,6 +11,7 @@
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -58,11 +59,21 @@ struct Attention {
 
 using HeadAttention = std::array<Attention, heads>;
 
+struct Summary {
+    const char* name;
+    std::size_t words;
+};
+
+constexpr std::array<Summary, 6> summaries{{
+    {"centroid16", 16}, {"centroid32", 32}, {"centroid128", 128},
+    {"extrema16", 32}, {"quarter_centroid16", 64}, {"quarter_centroid32", 128},
+}};
+
 struct Group {
     HeadAttention sink;
     std::vector<HeadAttention> pages;
     Scores bounds;
-    Scores centroids;
+    std::array<Scores, summaries.size()> summary_scores;
 };
 
 double dot(const Row& a, const Row& b)
@@ -92,9 +103,43 @@ Ids select_pages(const Scores& score, std::size_t count)
     return ids;
 }
 
+double round_half(double value)
+{
+    int exponent;
+    std::frexp(value, &exponent);
+    const int step = std::max(-24, exponent - 11);
+    return std::ldexp(std::nearbyint(std::ldexp(value, -step)), step);
+}
+
+template<std::size_t Size>
+double projected_score(const Queries& query, const std::array<double, Size>& mean)
+{
+    double best = -std::numeric_limits<double>::infinity();
+    for (const auto& q : query) {
+        double score = 0.0;
+        for (std::size_t channel = 0; channel < Size; ++channel) {
+            score += q[channel * (dimension / Size)] * mean[channel];
+        }
+        best = std::max(best, score);
+    }
+    return best;
+}
+
+template<std::size_t Size, std::size_t SourceSize>
+std::array<double, Size> sampled_mean(const std::array<double, SourceSize>& sum,
+                                      std::size_t count)
+{
+    static_assert(SourceSize % Size == 0);
+    std::array<double, Size> result{};
+    for (std::size_t channel = 0; channel < Size; ++channel) {
+        result[channel] = round_half(sum[channel * (SourceSize / Size)] / count);
+    }
+    return result;
+}
+
 template<class Read>
 Group build_group(const Queries& query, std::size_t context, Read read,
-                  const Queries* sink_query = nullptr)
+                  const Queries* sink_query = nullptr, bool sweep = false)
 {
     Group output;
     Row key{}, value{};
@@ -109,6 +154,8 @@ Group build_group(const Queries& query, std::size_t context, Read read,
         low.fill(std::numeric_limits<float>::infinity());
         high.fill(-std::numeric_limits<float>::infinity());
         std::array<double, 16> centroid{};
+        std::array<double, dimension> full_centroid{};
+        std::array<std::array<double, 32>, 4> quarters{};
         const auto end = std::min(start + page_size, context);
         auto& partials = output.pages.emplace_back();
         for (std::size_t i = start; i < end; ++i) {
@@ -117,7 +164,15 @@ Group build_group(const Queries& query, std::size_t context, Read read,
                 low[d] = std::min(low[d], key[d]);
                 high[d] = std::max(high[d], key[d]);
             }
-            if (sink_query) {
+            if (sweep) {
+                for (int channel = 0; channel < dimension; ++channel) {
+                    full_centroid[channel] += key[channel];
+                }
+                auto& quarter = quarters[(i - start) / 16];
+                for (std::size_t channel = 0; channel < quarter.size(); ++channel) {
+                    quarter[channel] += key[channel * (dimension / quarter.size())];
+                }
+            } else if (sink_query) {
                 for (std::size_t channel = 0; channel < centroid.size(); ++channel) {
                     centroid[channel] += key[channel * (dimension / centroid.size())];
                 }
@@ -127,28 +182,37 @@ Group build_group(const Queries& query, std::size_t context, Read read,
             }
         }
         if (sink_query) {
-            const auto round_half = [](double value) {
-                int exponent;
-                std::frexp(value, &exponent);
-                const int step = std::max(-24, exponent - 11);
-                return std::ldexp(std::nearbyint(std::ldexp(value, -step)), step);
-            };
             for (auto& value : low) {
                 value = static_cast<float>(round_half(value));
             }
             for (auto& value : high) {
                 value = static_cast<float>(round_half(value));
             }
-            double score = -std::numeric_limits<double>::infinity();
-            for (const auto& q : query) {
-                double projection = 0.0;
-                for (std::size_t channel = 0; channel < centroid.size(); ++channel) {
-                    const auto mean = round_half(centroid[channel] / (end - start));
-                    projection += q[channel * (dimension / centroid.size())] * mean;
+            const auto count = end - start;
+            const auto mean16 = sweep ? sampled_mean<16>(full_centroid, count) :
+                                        sampled_mean<16>(centroid, count);
+            output.summary_scores[0].push_back(projected_score(query, mean16));
+            if (sweep) {
+                output.summary_scores[1].push_back(projected_score(query, sampled_mean<32>(full_centroid, count)));
+                output.summary_scores[2].push_back(projected_score(query, sampled_mean<128>(full_centroid, count)));
+                double extrema16 = -std::numeric_limits<double>::infinity();
+                for (const auto& q : query) {
+                    double score = 0.0;
+                    for (int d = 0; d < dimension; d += 8) {
+                        score += static_cast<double>(q[d]) * (q[d] < 0.0f ? low[d] : high[d]);
+                    }
+                    extrema16 = std::max(extrema16, score);
                 }
-                score = std::max(score, projection);
+                output.summary_scores[3].push_back(extrema16);
+                double quarter16 = -std::numeric_limits<double>::infinity(), quarter32 = quarter16;
+                for (std::size_t i = 0; i * 16 < count; ++i) {
+                    const auto tokens = std::min<std::size_t>(16, count - i * 16);
+                    quarter16 = std::max(quarter16, projected_score(query, sampled_mean<16>(quarters[i], tokens)));
+                    quarter32 = std::max(quarter32, projected_score(query, sampled_mean<32>(quarters[i], tokens)));
+                }
+                output.summary_scores[4].push_back(quarter16);
+                output.summary_scores[5].push_back(quarter32);
             }
-            output.centroids.push_back(score);
         }
         double bound = -std::numeric_limits<double>::infinity();
         for (const auto& q : query) {
@@ -222,7 +286,7 @@ void read_row(std::ifstream& input, Row& row, bool bf16)
     }
 }
 
-std::vector<Group> load_trace(const char* path, std::size_t context, bool bf16, bool nvfp4)
+std::vector<Group> load_trace(const char* path, std::size_t context, bool bf16, bool nvfp4, bool sweep)
 {
     static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559);
     const std::uint16_t endian = 1;
@@ -248,7 +312,7 @@ std::vector<Group> load_trace(const char* path, std::size_t context, bool bf16, 
         result.push_back(build_group(query, context, [&](std::size_t, Row& key, Row& value) {
             read_row(input, key, bf16);
             read_row(input, value, bf16);
-        }, nvfp4 ? &sink_query : nullptr));
+        }, nvfp4 ? &sink_query : nullptr, sweep));
     }
     if (input.peek() != std::char_traits<char>::eof()) {
         throw std::runtime_error("QKV trace has trailing data");
@@ -308,6 +372,20 @@ Ids shortlist_rerank(const Group& group, const Ids& candidates, std::size_t budg
     return selected;
 }
 
+Ids restrict_ranking(const Scores& scores, const Ids& candidates, std::size_t budget)
+{
+    Scores restricted;
+    restricted.reserve(candidates.size());
+    for (const auto id : candidates) {
+        restricted.push_back(scores[id]);
+    }
+    auto selected = select_pages(restricted, budget);
+    for (auto& id : selected) {
+        id = candidates[id];
+    }
+    return selected;
+}
+
 Metrics metrics(const std::vector<Group>& data, const std::vector<HeadAttention>& dense,
                 const std::vector<Ids>& selections)
 {
@@ -338,7 +416,7 @@ Metrics metrics(const std::vector<Group>& data, const std::vector<HeadAttention>
 }
 
 void compare(const std::vector<Group>& data, std::size_t context, const char* workload,
-             unsigned seed)
+             unsigned seed, bool sweep = false)
 {
     const auto pages = data.front().pages.size();
     Ids all(pages);
@@ -357,14 +435,17 @@ void compare(const std::vector<Group>& data, std::size_t context, const char* wo
         }
     }
     for (const unsigned percent : {5, 10}) {
+        if (sweep && percent != 5) {
+            break;
+        }
         const auto budget = (pages * percent + 99) / 100;
         std::vector<Ids> shared_lists(data.size(), select_pages(shared, budget));
         std::vector<Ids> grouped_lists, oracle_lists, shortlist_lists;
         for (std::size_t g = 0; g < data.size(); ++g) {
             grouped_lists.push_back(select_pages(data[g].bounds, budget));
             oracle_lists.push_back(select_pages(oracle[g], budget));
-            if (!data[g].centroids.empty()) {
-                const auto candidates = select_pages(data[g].centroids, std::min(pages, budget * 2));
+            if (!sweep && !data[g].summary_scores[0].empty()) {
+                const auto candidates = select_pages(data[g].summary_scores[0], std::min(pages, budget * 2));
                 shortlist_lists.push_back(shortlist_rerank(data[g], candidates, budget));
             }
         }
@@ -374,24 +455,75 @@ void compare(const std::vector<Group>& data, std::size_t context, const char* wo
         if (oracle_result.retained + 1e-12 < std::max(shared_result.retained, grouped_result.retained)) {
             throw std::logic_error("oracle failed to maximize mean retained mass");
         }
-        const auto print = [&](const char* name, const Metrics& m) {
+        const auto print = [&](const char* name, const Metrics& m, std::size_t count = 0,
+                               std::size_t selector_bytes = 0, double ceiling = 0.0) {
             std::cout << context << ',' << workload << ',' << seed << ',' << percent << ','
                       << name << ',' << budget << ',' << pages << ',' << m.head_pages << ','
                       << m.union_pages << ',' << m.retained << ',' << m.min_retained << ',';
             if (m.norm > 0.0) {
                 std::cout << std::sqrt(m.error / m.norm);
             }
+            if (sweep) {
+                std::cout << ',' << count << ',';
+                if (selector_bytes) {
+                    std::cout << selector_bytes;
+                }
+                std::cout << ',';
+                if (count) {
+                    std::cout << ceiling;
+                }
+            }
             std::cout << '\n';
         };
+        const auto quest_bytes = pages * data.size() * 2 * dimension * 2;
         print("dense_mass_oracle", oracle_result);
-        print("quest_shared", shared_result);
-        print("quest_per_kv_head", grouped_result);
+        print("quest_shared", shared_result, 0, quest_bytes);
+        print("quest_per_kv_head", grouped_result, 0, quest_bytes);
         if (!shortlist_lists.empty()) {
             const auto shortlist = metrics(data, dense, shortlist_lists);
             if (shortlist.retained > oracle_result.retained + 1e-12) {
                 throw std::logic_error("shortlist exceeded the exact mass oracle");
             }
             print("centroid_shortlist_qk", shortlist);
+        }
+        if (sweep) {
+            Ids counts{budget};
+            for (const std::size_t count : {56, 64, 80, 96, 104, 112, 128}) {
+                if (count > budget && count <= pages) {
+                    counts.push_back(count);
+                }
+            }
+            for (std::size_t s = 0; s <= summaries.size(); ++s) {
+                const bool metadata_rerank = s == summaries.size();
+                const auto& summary = summaries[metadata_rerank ? 1 : s];
+                for (const auto count : counts) {
+                    std::vector<Ids> selected, candidate_oracle;
+                    for (std::size_t g = 0; g < data.size(); ++g) {
+                        const auto& scores = data[g].summary_scores;
+                        const auto candidates = select_pages(scores[metadata_rerank ? 1 : s], count);
+                        if (count == budget) {
+                            selected.push_back(candidates);
+                            candidate_oracle.push_back(candidates);
+                            continue;
+                        }
+                        selected.push_back(metadata_rerank ? restrict_ranking(scores[2], candidates, budget) :
+                                                            shortlist_rerank(data[g], candidates, budget));
+                        candidate_oracle.push_back(restrict_ranking(oracle[g], candidates, budget));
+                    }
+                    const auto actual = metrics(data, dense, selected);
+                    const auto ceiling = metrics(data, dense, candidate_oracle).retained;
+                    if (actual.retained > ceiling + 1e-12 || ceiling > oracle_result.retained + 1e-12) {
+                        throw std::logic_error("invalid shortlist mass ceiling");
+                    }
+                    // At a shortlist equal to the budget, reranking cannot change any ID.
+                    constexpr std::size_t packed_key_bytes = 72 * page_size;
+                    const auto metadata = summary.words * 2 * pages;
+                    const auto bytes_per_candidate = metadata_rerank ? 2 * dimension : packed_key_bytes;
+                    const auto refinement = count > budget ? count * bytes_per_candidate : 0;
+                    print(metadata_rerank ? "centroid32_then128" : summary.name, actual, count,
+                          data.size() * (metadata + refinement), ceiling);
+                }
+            }
         }
     }
 }
@@ -440,15 +572,20 @@ int main(int argc, char** argv)
             return 0;
         }
         const bool bf16 = argc == 4 && std::string(argv[1]) == "--trace-bf16";
-        const bool nvfp4 = argc == 4 && std::string(argv[1]) == "--trace-nvfp4";
+        const bool sweep = argc == 4 && std::string(argv[1]) == "--sweep-nvfp4";
+        const bool nvfp4 = sweep || (argc == 4 && std::string(argv[1]) == "--trace-nvfp4");
         const bool trace = bf16 || nvfp4 || (argc == 4 && std::string(argv[1]) == "--trace");
         if (argc != 1 && !trace) {
             throw std::invalid_argument("usage: kv_oracle [--self-test | "
-                                        "{--trace,--trace-bf16,--trace-nvfp4} PATH CONTEXT]");
+                                        "{--trace,--trace-bf16,--trace-nvfp4,--sweep-nvfp4} PATH CONTEXT]");
         }
         std::cout << std::setprecision(10)
                   << "context,workload,seed,budget_percent,selector,pages_per_kv_head,total_pages,"
-                     "kv_head_pages,union_pages,mean_mass,min_head_mass,relative_output_l2\n";
+                     "kv_head_pages,union_pages,mean_mass,min_head_mass,relative_output_l2";
+        if (sweep) {
+            std::cout << ",shortlist_pages_per_kv_head,modeled_selector_bytes,candidate_oracle_mean_mass";
+        }
+        std::cout << '\n';
         if (trace) {
             std::size_t parsed = 0;
             const std::string length = argv[3];
@@ -456,7 +593,8 @@ int main(int argc, char** argv)
             if (parsed != length.size() || context <= sinks || context > 131072) {
                 throw std::invalid_argument("context must be an integer in [5, 131072]");
             }
-            compare(load_trace(argv[2], context, bf16, nvfp4), context, nvfp4 ? "nvfp4" : "trace", 0);
+            compare(load_trace(argv[2], context, bf16, nvfp4, sweep),
+                    context, nvfp4 ? "nvfp4" : "trace", 0, sweep);
         } else {
             for (const auto context : {65536u, 131072u}) {
                 for (const bool focused : {false, true}) {

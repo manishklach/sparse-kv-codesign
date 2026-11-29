@@ -63,6 +63,8 @@ The [H200 per-KV-head NVFP4 replay](results/h200-grouped/README.md) uses those s
 
 The [local NVFP4 shortlist study](results/local-nvfp4-shortlist/README.md) rebuilds that cache recipe and compares both Quest variants with an exact mass oracle and centroid screening followed by QK reranking. The shortlist improved output agreement in five of eight cases against the better Quest variant. Its modeled selector traffic at 10% exceeded the full Quest metadata scan.
 
+At a fixed 5% budget, the [page-summary sweep](results/local-nvfp4-sweep/README.md) found that full 128-channel centroids beat both Quest variants on every replayed trace at half the modeled selector bytes. A two-stage centroid-only variant also beat both Quest variants while using 0.66 MiB of modeled selector reads.
+
 ## Reproduce the GPU experiments
 
 The measured environment used one H200 SXM, CUDA toolkit 12.8, and PyTorch 2.9.1+cu128. The CUDA paths build against the pinned [kv4-hopper checkout](https://github.com/thomaszhang2661/kv4-hopper/tree/a24c3c82dd8067c9df3c7eb41540f2a1ddf9fce4). The Python drivers create inputs, verify outputs, and time native C++/CUDA code.
