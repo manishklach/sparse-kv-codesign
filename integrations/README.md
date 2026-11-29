@@ -38,3 +38,14 @@ python bench/compare_vllm_graphs.py runs/graph-64k --dry-run \
 ```
 
 On a prepared H200, removing `--dry-run` executes the comparison. The driver uses the same 65,536-token retrieval prompt as the dispatch profile. Each process warms at that length and then times four full requests. TPOT covers all 64 token-delivery intervals including the page close. Setup, warmup and capture are outside timing. Unlike the earlier precomputed-ID profile, this experiment requires no first-step remapping. Arms run in blocks by process, so small cross-arm differences can include clock or run-order drift. The summary checks prompt identity and all 65 generated token IDs between graph and eager within each attention mode, then reports median TPOT and speedup. Rebuild the summary from the four JSONL files with `--summarize-only`. The [H200 measurements and replay checks](../results/vllm-graph-64k/README.md) include all four arms.
+
+### Six held-out prompts
+
+Add `--all-prompts` to the comparison driver to run all three retrieval and three two-hop cases at batch 1 and 65,536 input tokens. Each of the four engines loads once. Each case gets a separate validation or warmup request, then four timed requests with 65 greedy output tokens. This gives 96 timed requests plus 24 validation or warmup requests. Run order is blocked by arm, as in the single-prompt experiment.
+
+```sh
+python bench/compare_vllm_graphs.py runs/graph-six --all-prompts --dry-run \
+    --calibration ../kv4-hopper/results/calib/Llama-3.1-8B.pt
+```
+
+Remove `--dry-run` on the benchmark host. To analyze existing records locally, use `python bench/compare_vllm_graphs.py runs/graph-six --all-prompts --summarize-only`. The summary verifies the six frozen prompt hashes and expected answers against the original held-out records, as well as eager/graph token parity within each attention mode. For each prompt it compares the median graph TPOT of the four repetitions. It reports the median paired percentage reduction, the number of prompts faster with centroid, and the number reaching the earlier 5.6% reduction. Positive reductions favor centroid. Strict first-line and opening-answer matches each count a prompt once per graph arm. The opening score accepts the same number-word equivalents used in the previous evaluation. Six-prompt H200 graph measurements are pending.

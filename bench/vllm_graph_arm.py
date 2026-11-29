@@ -126,6 +126,7 @@ def main():
     parser.add_argument("--calibration", type=Path, required=True)
     parser.add_argument("--mode", choices=("dense", "centroid"), required=True)
     parser.add_argument("--execution", choices=("eager", "graph"), required=True)
+    parser.add_argument("--all-prompts", action="store_true")
     args = parser.parse_args()
     os.environ["KV4_CALIB"] = str(args.calibration.resolve(strict=True))
     import torch
@@ -156,32 +157,33 @@ def main():
         raise RuntimeError(f"unexpected captured layer coverage: {counts}")
     sampling = vllm.SamplingParams(temperature=0, max_tokens=OUTPUT_TOKENS,
                                    min_tokens=OUTPUT_TOKENS, ignore_eos=True)
-    case = CASES[0]
-    ids = prompt(llm.get_tokenizer(), case, CONTEXT)
-
-    def request(name):
-        return run(llm.llm_engine, backend, sampling, args.mode, name, ids, case[3], graph=graph)
-
-    if graph:
-        baseline, replays = validate_replay(llm.llm_engine, request, torch)
-    else:
-        baseline, replays = request("warmup"), 0
-    if args.mode == "centroid":
-        if baseline["update_calls"] - baseline["decode_update_calls"] != 248:
-            raise RuntimeError("missing online prefill metadata")
-        expected = 0 if graph else 64 * 31
-        if (baseline["sparse_calls"], baseline["decode_update_calls"]) != (expected, expected):
-            raise RuntimeError("unexpected eager decode dispatch count")
     with args.output.open("x") as out:
-        for rep in range(4):
-            record = request(f"timed-{rep}")
-            if record["generated_sha256"] != baseline["generated_sha256"]:
-                raise RuntimeError("output changed across repetitions")
-            record.update(rep=rep, execution=args.execution, validation_replays=replays,
-                          captured_layers=counts,
-                          model=MODEL, revision=REVISION, gpu=torch.cuda.get_device_name(),
-                          torch=torch.__version__, vllm=vllm.__version__)
-            print(json.dumps(record), file=out, flush=True)
+        for case in CASES if args.all_prompts else CASES[:1]:
+            ids = prompt(llm.get_tokenizer(), case, CONTEXT)
+
+            def request(name):
+                return run(llm.llm_engine, backend, sampling, args.mode, f"{case[0]}-{name}", ids, case[3], graph=graph)
+
+            if graph:
+                baseline, replays = validate_replay(llm.llm_engine, request, torch)
+            else:
+                baseline, replays = request("warmup"), 0
+            if args.mode == "centroid":
+                if baseline["update_calls"] - baseline["decode_update_calls"] != 248:
+                    raise RuntimeError("missing online prefill metadata")
+                expected = 0 if graph else 64 * 31
+                if (baseline["sparse_calls"], baseline["decode_update_calls"]) != (expected, expected):
+                    raise RuntimeError("unexpected eager decode dispatch count")
+            for rep in range(4):
+                record = request(f"timed-{rep}")
+                if record["generated_sha256"] != baseline["generated_sha256"]:
+                    raise RuntimeError("output changed across repetitions")
+                record.update(case=case[0], rep=rep, execution=args.execution, validation_replays=replays,
+                              captured_layers=counts,
+                              model=MODEL, revision=REVISION, gpu=torch.cuda.get_device_name(),
+                              torch=torch.__version__, vllm=vllm.__version__)
+                print(json.dumps(record), file=out, flush=True)
+
 
 
 if __name__ == "__main__":

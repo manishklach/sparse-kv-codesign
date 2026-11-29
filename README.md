@@ -90,3 +90,5 @@ The measured environment used one H200 SXM, CUDA toolkit 12.8, and PyTorch 2.9.1
 3. Implement and verify the subsystem that drives a gain in RTL if the full-token result holds under realistic timing and area assumptions.
 
 See the [design specification](docs/spec.md) for the experiment protocol, accelerator architecture, and milestone criteria. The GPU work builds on [kv4-hopper](https://github.com/thomaszhang2661/kv4-hopper), and the min/max scorer follows [Quest](https://proceedings.mlr.press/v235/tang24l.html).
+
+The [six-prompt CUDA Graph harness](integrations/README.md#six-held-out-prompts) extends this comparison to the frozen retrieval and two-hop suite, with per-prompt TPOT, token parity and answer accuracy.
