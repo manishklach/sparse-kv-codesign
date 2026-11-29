@@ -47,6 +47,16 @@ ctest --test-dir build --output-on-failure
 
 The example models one 64K decode step with explicit selected page IDs. It counts weight reads, packed KV payload, and selector metadata, producing **12.29 GB** for dense FP8 and **8.37 GB** for sparse NVFP4. The **1.47×** ratio is an estimate of read-byte reduction under the fixture's assumptions. The [trace format](docs/trace-format.md) documents the accounting.
 
+## Evaluate page selection locally
+
+The C++ oracle compares exact dense attention-mass ranking, shared Quest-style ranking, and per-KV-head Quest-style ranking at 5% and 10% page budgets. It reports retained mass, output error versus dense attention, and the union of selected logical pages across KV heads.
+
+```sh
+./build/kv_oracle > oracle_metrics.csv
+```
+
+See the [local results and methodology](results/local-oracle/README.md) and the [binary Q/K/V input format](docs/trace-format.md#qkv-input-for-the-offline-oracle) for replaying external traces.
+
 ## Reproduce the GPU experiments
 
 The measured environment used one H200 SXM, CUDA toolkit 12.8, and PyTorch 2.9.1+cu128. The CUDA paths build against the pinned [kv4-hopper checkout](https://github.com/thomaszhang2661/kv4-hopper/tree/a24c3c82dd8067c9df3c7eb41540f2a1ddf9fce4). The Python drivers create inputs, verify outputs, and time native C++/CUDA code.

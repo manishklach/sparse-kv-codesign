@@ -15,8 +15,13 @@ target_compile_features(kv_traffic PRIVATE cxx_std_17)
 set_target_properties(kv_traffic PROPERTIES CXX_EXTENSIONS OFF)
 target_link_libraries(kv_traffic PRIVATE nlohmann_json::nlohmann_json)
 
+add_executable(kv_oracle sim/oracle.cpp)
+target_compile_features(kv_oracle PRIVATE cxx_std_17)
+set_target_properties(kv_oracle PROPERTIES CXX_EXTENSIONS OFF)
+
 include(CTest)
 if(BUILD_TESTING)
+    add_test(NAME oracle_self_test COMMAND kv_oracle --self-test)
     add_test(NAME traffic_cli COMMAND ${CMAKE_COMMAND}
         -DPROGRAM=$<TARGET_FILE:kv_traffic>
         -DFIXTURE=${CMAKE_CURRENT_SOURCE_DIR}/traces/synthetic_64k.json

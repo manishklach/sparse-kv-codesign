@@ -1,0 +1,374 @@
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <limits>
+#include <numeric>
+#include <random>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace {
+
+constexpr int dimension = 128;
+constexpr int groups = 8;
+constexpr int heads = 4;
+constexpr int page_size = 64;
+constexpr int sinks = 4;
+const double scale = 1.0 / std::sqrt(dimension);
+using Row = std::array<float, dimension>;
+using Queries = std::array<Row, heads>;
+using Scores = std::vector<double>;
+using Ids = std::vector<std::size_t>;
+
+struct Attention {
+    double peak = -std::numeric_limits<double>::infinity();
+    double mass = 0.0;
+    std::array<double, dimension> values{};
+
+    void append(double logit, const Row& value)
+    {
+        const double next_peak = std::max(peak, logit);
+        const double old_scale = std::exp(peak - next_peak);
+        const double weight = std::exp(logit - next_peak);
+        for (int d = 0; d < dimension; ++d) {
+            values[d] = values[d] * old_scale + weight * value[d];
+        }
+        mass = mass * old_scale + weight;
+        peak = next_peak;
+    }
+
+    void merge(const Attention& other)
+    {
+        const double next_peak = std::max(peak, other.peak);
+        const double old_scale = std::exp(peak - next_peak);
+        const double new_scale = std::exp(other.peak - next_peak);
+        for (int d = 0; d < dimension; ++d) {
+            values[d] = values[d] * old_scale + other.values[d] * new_scale;
+        }
+        mass = mass * old_scale + other.mass * new_scale;
+        peak = next_peak;
+    }
+};
+
+using HeadAttention = std::array<Attention, heads>;
+
+struct Group {
+    HeadAttention sink;
+    std::vector<HeadAttention> pages;
+    Scores bounds;
+};
+
+double dot(const Row& a, const Row& b)
+{
+    double sum = 0.0;
+    for (int d = 0; d < dimension; ++d) {
+        sum += static_cast<double>(a[d]) * b[d];
+    }
+    return sum * scale;
+}
+
+// The newest page is mandatory and counts against the budget.
+Ids select_pages(const Scores& score, std::size_t count)
+{
+    if (count == 0 || count > score.size()) {
+        throw std::invalid_argument("invalid page budget");
+    }
+    Ids ids(score.size() - 1);
+    std::iota(ids.begin(), ids.end(), 0);
+    std::partial_sort(ids.begin(), ids.begin() + (count - 1), ids.end(),
+        [&score](std::size_t a, std::size_t b) {
+            return score[a] == score[b] ? a < b : score[a] > score[b];
+        });
+    ids.resize(count - 1);
+    std::sort(ids.begin(), ids.end());
+    ids.push_back(score.size() - 1);
+    return ids;
+}
+
+template<class Read>
+Group build_group(const Queries& query, std::size_t context, Read read)
+{
+    Group output;
+    Row key{}, value{};
+    for (int i = 0; i < sinks; ++i) {
+        read(i, key, value);
+        for (int h = 0; h < heads; ++h) {
+            output.sink[h].append(dot(query[h], key), value);
+        }
+    }
+    for (std::size_t start = sinks; start < context; start += page_size) {
+        Row low, high;
+        low.fill(std::numeric_limits<float>::infinity());
+        high.fill(-std::numeric_limits<float>::infinity());
+        auto& partials = output.pages.emplace_back();
+        for (std::size_t i = start; i < std::min(start + page_size, context); ++i) {
+            read(i, key, value);
+            for (int d = 0; d < dimension; ++d) {
+                low[d] = std::min(low[d], key[d]);
+                high[d] = std::max(high[d], key[d]);
+            }
+            for (int h = 0; h < heads; ++h) {
+                partials[h].append(dot(query[h], key), value);
+            }
+        }
+        double bound = -std::numeric_limits<double>::infinity();
+        for (const auto& q : query) {
+            Row extrema{};
+            for (int d = 0; d < dimension; ++d) {
+                extrema[d] = q[d] < 0.0f ? low[d] : high[d];
+            }
+            bound = std::max(bound, dot(q, extrema));
+        }
+        output.bounds.push_back(bound);
+    }
+    return output;
+}
+
+std::vector<Group> synthetic(std::size_t context, unsigned seed, bool focused)
+{
+    std::mt19937 engine(seed);
+    std::normal_distribution<float> normal;
+    const auto random_row = [&] {
+        Row row{};
+        for (auto& value : row) {
+            value = normal(engine);
+        }
+        return row;
+    };
+    std::vector<Group> result;
+    const auto pages = (context - sinks + page_size - 1) / page_size;
+    for (int group = 0; group < groups; ++group) {
+        // Distinct remote targets per KV group expose the shared-list tradeoff.
+        const auto anchor = sinks + page_size * (pages * (group + 1) / (groups + 2)) + 17;
+        const auto target = random_row();
+        Queries query{};
+        for (auto& row : query) {
+            row = random_row();
+            if (focused) {
+                for (int d = 0; d < dimension; ++d) {
+                    row[d] += 2.0f * target[d];
+                }
+            }
+        }
+        result.push_back(build_group(query, context, [&](std::size_t i, Row& k, Row& v) {
+            k = random_row();
+            v = random_row();
+            if (focused && i == anchor) {
+                k = target;
+            }
+        }));
+    }
+    return result;
+}
+
+void read_row(std::ifstream& input, Row& row)
+{
+    if (!input.read(reinterpret_cast<char*>(row.data()), dimension * sizeof(float))) {
+        throw std::runtime_error("short QKV trace");
+    }
+    for (const auto value : row) {
+        if (!std::isfinite(value)) {
+            throw std::runtime_error("non-finite QKV value");
+        }
+    }
+}
+
+std::vector<Group> load_trace(const char* path, std::size_t context)
+{
+    static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559);
+    const std::uint16_t endian = 1;
+    if (*reinterpret_cast<const unsigned char*>(&endian) != 1) {
+        throw std::runtime_error("QKV trace reader requires a little-endian host");
+    }
+    std::ifstream input(path, std::ios::binary);
+    if (!input) {
+        throw std::runtime_error("could not open QKV trace");
+    }
+    std::vector<Group> result;
+    for (int group = 0; group < groups; ++group) {
+        Queries query{};
+        for (auto& row : query) {
+            read_row(input, row);
+        }
+        result.push_back(build_group(query, context, [&](std::size_t, Row& key, Row& value) {
+            read_row(input, key);
+            read_row(input, value);
+        }));
+    }
+    if (input.peek() != std::char_traits<char>::eof()) {
+        throw std::runtime_error("QKV trace has trailing data");
+    }
+    return result;
+}
+
+HeadAttention sum_pages(const Group& group, const Ids& ids)
+{
+    auto result = group.sink;
+    for (const auto id : ids) {
+        for (int h = 0; h < heads; ++h) {
+            result[h].merge(group.pages[id][h]);
+        }
+    }
+    return result;
+}
+
+struct Metrics {
+    double retained = 0.0;
+    double min_retained = 1.0;
+    double error = 0.0;
+    double norm = 0.0;
+    std::size_t head_pages = 0;
+    std::size_t union_pages = 0;
+};
+
+double fraction(const Attention& part, const Attention& all)
+{
+    return std::exp(part.peak - all.peak) * part.mass / all.mass;
+}
+
+Metrics metrics(const std::vector<Group>& data, const std::vector<HeadAttention>& dense,
+                const std::vector<Ids>& selections)
+{
+    Metrics result;
+    std::vector<bool> seen(data.front().pages.size());
+    for (std::size_t g = 0; g < data.size(); ++g) {
+        const auto out = sum_pages(data[g], selections[g]);
+        result.head_pages += selections[g].size();
+        for (const auto id : selections[g]) {
+            seen[id] = true;
+        }
+        for (int h = 0; h < heads; ++h) {
+            const auto& reference = dense[g][h];
+            const auto retained = std::min(1.0, fraction(out[h], reference));
+            result.retained += retained;
+            result.min_retained = std::min(result.min_retained, retained);
+            for (int d = 0; d < dimension; ++d) {
+                const double target = reference.values[d] / reference.mass;
+                const double error = out[h].values[d] / out[h].mass - target;
+                result.norm += target * target;
+                result.error += error * error;
+            }
+        }
+    }
+    result.retained /= data.size() * heads;
+    result.union_pages = std::count(seen.begin(), seen.end(), true);
+    return result;
+}
+
+void compare(const std::vector<Group>& data, std::size_t context, const char* workload,
+             unsigned seed)
+{
+    const auto pages = data.front().pages.size();
+    Ids all(pages);
+    std::iota(all.begin(), all.end(), 0);
+    std::vector<HeadAttention> dense;
+    std::vector<Scores> oracle;
+    Scores shared(pages, -std::numeric_limits<double>::infinity());
+    for (const auto& group : data) {
+        dense.push_back(sum_pages(group, all));
+        auto& score = oracle.emplace_back(pages, 0.0);
+        for (std::size_t page = 0; page < pages; ++page) {
+            for (int h = 0; h < heads; ++h) {
+                score[page] += fraction(group.pages[page][h], dense.back()[h]);
+            }
+            shared[page] = std::max(shared[page], group.bounds[page]);
+        }
+    }
+    for (const unsigned percent : {5, 10}) {
+        const auto budget = (pages * percent + 99) / 100;
+        std::vector<Ids> shared_lists(data.size(), select_pages(shared, budget));
+        std::vector<Ids> grouped_lists, oracle_lists;
+        for (std::size_t g = 0; g < data.size(); ++g) {
+            grouped_lists.push_back(select_pages(data[g].bounds, budget));
+            oracle_lists.push_back(select_pages(oracle[g], budget));
+        }
+        const auto oracle_result = metrics(data, dense, oracle_lists);
+        const auto shared_result = metrics(data, dense, shared_lists);
+        const auto grouped_result = metrics(data, dense, grouped_lists);
+        if (oracle_result.retained + 1e-12 < std::max(shared_result.retained, grouped_result.retained)) {
+            throw std::logic_error("oracle failed to maximize mean retained mass");
+        }
+        const auto print = [&](const char* name, const Metrics& m) {
+            std::cout << context << ',' << workload << ',' << seed << ',' << percent << ','
+                      << name << ',' << budget << ',' << pages << ',' << m.head_pages << ','
+                      << m.union_pages << ',' << m.retained << ',' << m.min_retained << ',';
+            if (m.norm > 0.0) {
+                std::cout << std::sqrt(m.error / m.norm);
+            }
+            std::cout << '\n';
+        };
+        print("dense_mass_oracle", oracle_result);
+        print("quest_shared", shared_result);
+        print("quest_per_kv_head", grouped_result);
+    }
+}
+
+void self_test()
+{
+    const auto expect = [](bool condition) {
+        if (!condition) {
+            throw std::logic_error("oracle self-test failed");
+        }
+    };
+    expect(select_pages({1, 3, 3, -1}, 2) == Ids({1, 3}));
+    expect(select_pages({1, 3, 3, -1}, 1) == Ids({3}));
+    expect(select_pages({1, 3, 3, -1}, 4) == Ids({0, 1, 2, 3}));
+    Row a{}, b{};
+    a[0] = 1.0f;
+    b[0] = 5.0f;
+    Attention direct, first, second;
+    direct.append(1000, a);
+    direct.append(1000 + std::log(3.0), b);
+    first.append(1000, a);
+    second.append(1000 + std::log(3.0), b);
+    first.merge(second);
+    expect(std::abs(first.values[0] / first.mass - 4.0) < 1e-12);
+    expect(std::abs(first.values[0] / first.mass - direct.values[0] / direct.mass) < 1e-12);
+    expect(std::abs(fraction(second, direct) - 0.75) < 1e-12);
+}
+
+}  // namespace
+
+int main(int argc, char** argv)
+{
+    try {
+        if (argc == 2 && std::string(argv[1]) == "--self-test") {
+            self_test();
+            return 0;
+        }
+        const bool trace = argc == 4 && std::string(argv[1]) == "--trace";
+        if (argc != 1 && !trace) {
+            throw std::invalid_argument("usage: kv_oracle [--self-test | --trace PATH CONTEXT]");
+        }
+        std::cout << std::setprecision(10)
+                  << "context,workload,seed,budget_percent,selector,pages_per_kv_head,total_pages,"
+                     "kv_head_pages,union_pages,mean_mass,min_head_mass,relative_output_l2\n";
+        if (trace) {
+            std::size_t parsed = 0;
+            const std::string length = argv[3];
+            const auto context = std::stoull(length, &parsed);
+            if (parsed != length.size() || context <= sinks || context > 131072) {
+                throw std::invalid_argument("context must be an integer in [5, 131072]");
+            }
+            compare(load_trace(argv[2], context), context, "trace", 0);
+        } else {
+            for (const auto context : {65536u, 131072u}) {
+                for (const bool focused : {false, true}) {
+                    for (const auto seed : {101u, 102u, 103u}) {
+                        compare(synthetic(context, seed, focused), context,
+                                focused ? "focused" : "diffuse", seed);
+                    }
+                }
+            }
+        }
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << "kv_oracle: " << error.what() << '\n';
+        return 2;
+    }
+}
