@@ -26,4 +26,6 @@ The binary input contains little-endian IEEE-754 float32 values with no header. 
 
 `kv_oracle --trace-bf16 PATH CONTEXT` uses the same layout with little-endian 16-bit bfloat16 words. The Llama capture tool emits gzip files in this format. Decompress before passing a file to the evaluator.
 
+`kv_oracle --trace-nvfp4 PATH CONTEXT` uses float32 rows and two query sets per group. Write four prepared, rotated query rows, then four original query rows for the sinks, followed by the same interleaved K/V layout. The first four K/V pairs are the original-basis, mean-centered BF16 keys and BF16 values expanded to float32. The remaining pairs contain the decoded NVFP4 cache with keys in the rotated basis. This mode rounds Quest extrema to FP16 and also evaluates the two-stage shortlist. [The CPU export script](../bench/export_nvfp4_oracle.py) produces this input directly from a gzip Llama capture.
+
 The tool fixes 64-token pages, keeps the newest page inside each 5% or 10% budget, and excludes the four sinks from that budget. It emits CSV with per-group read counts, logical page-union size, retained dense softmax mass, and relative L2 error versus dense output. The raw Q/K/V trace may contain information derived from source prompts. Keep real traces in an appropriate local location and publish aggregate metrics when the tensor data is sensitive.

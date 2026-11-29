@@ -62,6 +62,7 @@ struct Group {
     HeadAttention sink;
     std::vector<HeadAttention> pages;
     Scores bounds;
+    Scores centroids;
 };
 
 double dot(const Row& a, const Row& b)
@@ -92,30 +93,62 @@ Ids select_pages(const Scores& score, std::size_t count)
 }
 
 template<class Read>
-Group build_group(const Queries& query, std::size_t context, Read read)
+Group build_group(const Queries& query, std::size_t context, Read read,
+                  const Queries* sink_query = nullptr)
 {
     Group output;
     Row key{}, value{};
     for (int i = 0; i < sinks; ++i) {
         read(i, key, value);
         for (int h = 0; h < heads; ++h) {
-            output.sink[h].append(dot(query[h], key), value);
+            output.sink[h].append(dot(sink_query ? (*sink_query)[h] : query[h], key), value);
         }
     }
     for (std::size_t start = sinks; start < context; start += page_size) {
         Row low, high;
         low.fill(std::numeric_limits<float>::infinity());
         high.fill(-std::numeric_limits<float>::infinity());
+        std::array<double, 16> centroid{};
+        const auto end = std::min(start + page_size, context);
         auto& partials = output.pages.emplace_back();
-        for (std::size_t i = start; i < std::min(start + page_size, context); ++i) {
+        for (std::size_t i = start; i < end; ++i) {
             read(i, key, value);
             for (int d = 0; d < dimension; ++d) {
                 low[d] = std::min(low[d], key[d]);
                 high[d] = std::max(high[d], key[d]);
             }
+            if (sink_query) {
+                for (std::size_t channel = 0; channel < centroid.size(); ++channel) {
+                    centroid[channel] += key[channel * (dimension / centroid.size())];
+                }
+            }
             for (int h = 0; h < heads; ++h) {
                 partials[h].append(dot(query[h], key), value);
             }
+        }
+        if (sink_query) {
+            const auto round_half = [](double value) {
+                int exponent;
+                std::frexp(value, &exponent);
+                const int step = std::max(-24, exponent - 11);
+                return std::ldexp(std::nearbyint(std::ldexp(value, -step)), step);
+            };
+            for (auto& value : low) {
+                value = static_cast<float>(round_half(value));
+            }
+            for (auto& value : high) {
+                value = static_cast<float>(round_half(value));
+            }
+            double score = -std::numeric_limits<double>::infinity();
+            for (const auto& q : query) {
+                double projection = 0.0;
+                for (std::size_t channel = 0; channel < centroid.size(); ++channel) {
+                    const auto mean = round_half(centroid[channel] / (end - start));
+                    projection += q[channel * (dimension / centroid.size())] * mean;
+                }
+                score = std::max(score, projection);
+            }
+            output.centroids.push_back(score);
         }
         double bound = -std::numeric_limits<double>::infinity();
         for (const auto& q : query) {
@@ -189,7 +222,7 @@ void read_row(std::ifstream& input, Row& row, bool bf16)
     }
 }
 
-std::vector<Group> load_trace(const char* path, std::size_t context, bool bf16)
+std::vector<Group> load_trace(const char* path, std::size_t context, bool bf16, bool nvfp4)
 {
     static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559);
     const std::uint16_t endian = 1;
@@ -206,10 +239,16 @@ std::vector<Group> load_trace(const char* path, std::size_t context, bool bf16)
         for (auto& row : query) {
             read_row(input, row, bf16);
         }
+        Queries sink_query{};
+        if (nvfp4) {
+            for (auto& row : sink_query) {
+                read_row(input, row, false);
+            }
+        }
         result.push_back(build_group(query, context, [&](std::size_t, Row& key, Row& value) {
             read_row(input, key, bf16);
             read_row(input, value, bf16);
-        }));
+        }, nvfp4 ? &sink_query : nullptr));
     }
     if (input.peek() != std::char_traits<char>::eof()) {
         throw std::runtime_error("QKV trace has trailing data");
@@ -240,6 +279,33 @@ struct Metrics {
 double fraction(const Attention& part, const Attention& all)
 {
     return std::exp(part.peak - all.peak) * part.mass / all.mass;
+}
+
+Ids shortlist_rerank(const Group& group, const Ids& candidates, std::size_t budget)
+{
+    // The normalizer uses only shortlisted pages and BF16 sinks.
+    Scores scores(candidates.size(), 0.0);
+    for (int h = 0; h < heads; ++h) {
+        double peak = group.sink[h].peak;
+        for (const auto id : candidates) {
+            peak = std::max(peak, group.pages[id][h].peak);
+        }
+        const auto weight = [peak](const Attention& partial) {
+            return std::exp(partial.peak - peak) * partial.mass;
+        };
+        double total = weight(group.sink[h]);
+        for (const auto id : candidates) {
+            total += weight(group.pages[id][h]);
+        }
+        for (std::size_t i = 0; i < candidates.size(); ++i) {
+            scores[i] += weight(group.pages[candidates[i]][h]) / total;
+        }
+    }
+    auto selected = select_pages(scores, budget);
+    for (auto& id : selected) {
+        id = candidates[id];
+    }
+    return selected;
 }
 
 Metrics metrics(const std::vector<Group>& data, const std::vector<HeadAttention>& dense,
@@ -293,10 +359,14 @@ void compare(const std::vector<Group>& data, std::size_t context, const char* wo
     for (const unsigned percent : {5, 10}) {
         const auto budget = (pages * percent + 99) / 100;
         std::vector<Ids> shared_lists(data.size(), select_pages(shared, budget));
-        std::vector<Ids> grouped_lists, oracle_lists;
+        std::vector<Ids> grouped_lists, oracle_lists, shortlist_lists;
         for (std::size_t g = 0; g < data.size(); ++g) {
             grouped_lists.push_back(select_pages(data[g].bounds, budget));
             oracle_lists.push_back(select_pages(oracle[g], budget));
+            if (!data[g].centroids.empty()) {
+                const auto candidates = select_pages(data[g].centroids, std::min(pages, budget * 2));
+                shortlist_lists.push_back(shortlist_rerank(data[g], candidates, budget));
+            }
         }
         const auto oracle_result = metrics(data, dense, oracle_lists);
         const auto shared_result = metrics(data, dense, shared_lists);
@@ -316,6 +386,13 @@ void compare(const std::vector<Group>& data, std::size_t context, const char* wo
         print("dense_mass_oracle", oracle_result);
         print("quest_shared", shared_result);
         print("quest_per_kv_head", grouped_result);
+        if (!shortlist_lists.empty()) {
+            const auto shortlist = metrics(data, dense, shortlist_lists);
+            if (shortlist.retained > oracle_result.retained + 1e-12) {
+                throw std::logic_error("shortlist exceeded the exact mass oracle");
+            }
+            print("centroid_shortlist_qk", shortlist);
+        }
     }
 }
 
@@ -341,6 +418,16 @@ void self_test()
     expect(std::abs(first.values[0] / first.mass - 4.0) < 1e-12);
     expect(std::abs(first.values[0] / first.mass - direct.values[0] / direct.mass) < 1e-12);
     expect(std::abs(fraction(second, direct) - 0.75) < 1e-12);
+    Group group;
+    group.pages.resize(4);
+    for (int h = 0; h < heads; ++h) {
+        group.sink[h].append(0.0, a);
+        for (int p = 0; p < 4; ++p) {
+            group.pages[p][h].append(p == 2 ? 20.0 : p, b);
+        }
+    }
+    expect(shortlist_rerank(group, {0, 1, 3}, 2) == Ids({1, 3}));
+    expect(shortlist_rerank(group, {0, 2, 3}, 2) == Ids({2, 3}));
 }
 
 }  // namespace
@@ -353,10 +440,11 @@ int main(int argc, char** argv)
             return 0;
         }
         const bool bf16 = argc == 4 && std::string(argv[1]) == "--trace-bf16";
-        const bool trace = bf16 || (argc == 4 && std::string(argv[1]) == "--trace");
+        const bool nvfp4 = argc == 4 && std::string(argv[1]) == "--trace-nvfp4";
+        const bool trace = bf16 || nvfp4 || (argc == 4 && std::string(argv[1]) == "--trace");
         if (argc != 1 && !trace) {
-            throw std::invalid_argument("usage: kv_oracle [--self-test | --trace PATH CONTEXT | "
-                                        "--trace-bf16 PATH CONTEXT]");
+            throw std::invalid_argument("usage: kv_oracle [--self-test | "
+                                        "{--trace,--trace-bf16,--trace-nvfp4} PATH CONTEXT]");
         }
         std::cout << std::setprecision(10)
                   << "context,workload,seed,budget_percent,selector,pages_per_kv_head,total_pages,"
@@ -368,7 +456,7 @@ int main(int argc, char** argv)
             if (parsed != length.size() || context <= sinks || context > 131072) {
                 throw std::invalid_argument("context must be an integer in [5, 131072]");
             }
-            compare(load_trace(argv[2], context, bf16), context, "trace", 0);
+            compare(load_trace(argv[2], context, bf16, nvfp4), context, nvfp4 ? "nvfp4" : "trace", 0);
         } else {
             for (const auto context : {65536u, 131072u}) {
                 for (const bool focused : {false, true}) {

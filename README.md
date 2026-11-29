@@ -61,6 +61,8 @@ The [64K Llama trace study](results/llama64k/README.md) replays real BF16 Q/K/V 
 
 The [H200 per-KV-head NVFP4 replay](results/h200-grouped/README.md) uses those same snapshots with a packed 4-bit cache. Independent per-head lists cut attention time when supplied in advance. The measured Quest-style selector cost more than that saving, and per-head ranking improved output agreement in six of eight cases.
 
+The [local NVFP4 shortlist study](results/local-nvfp4-shortlist/README.md) rebuilds that cache recipe and compares both Quest variants with an exact mass oracle and centroid screening followed by QK reranking. The shortlist improved output agreement in five of eight cases against the better Quest variant. Its modeled selector traffic at 10% exceeded the full Quest metadata scan.
+
 ## Reproduce the GPU experiments
 
 The measured environment used one H200 SXM, CUDA toolkit 12.8, and PyTorch 2.9.1+cu128. The CUDA paths build against the pinned [kv4-hopper checkout](https://github.com/thomaszhang2661/kv4-hopper/tree/a24c3c82dd8067c9df3c7eb41540f2a1ddf9fce4). The Python drivers create inputs, verify outputs, and time native C++/CUDA code.
