@@ -38,6 +38,23 @@ The two-stage design looked attractive in the local traffic model because it rea
 
 A serving engine keeps appending tokens and reusing physical cache pages. We integrated the selector into vLLM so that the packed writer and the selector see the same data. When a page closes, a CUDA kernel decodes its packed keys, accumulates their mean in FP32, and stores an FP16 centroid. The current partial page stays eligible immediately. The first page is also mandatory because the decoder replaces its four quantized attention sinks with their BF16 copies. Both pages count toward the budget.
 
+The two paths below meet at page ranking. The writer updates the summaries as pages close. Every new query can then select a different set of pages from the same cache.
+
+```mermaid
+flowchart TD
+    W["Append K/V to a packed 64-token page"] --> P["NVFP4 page pool"]
+    W -->|"When the page closes"| M["Average its decoded keys per KV head<br/>Store 128 FP16 centroid channels"]
+    M --> S["Score each interior page centroid against four query heads<br/>Use the largest dot product as its score"]
+    Q["Current query for one KV head group"] --> S
+    S --> K["Keep the 50 highest-scoring interior pages"]
+    F["Always include the first and newest pages"] --> L["Build a 52-page list for this KV head<br/>Map to physical IDs in logical order"]
+    K --> L
+    L --> A["Attend to selected packed K/V<br/>Merge the BF16 sinks"]
+    P -->|"Read pages named by the list"| A
+```
+
+*At the measured 64K decode length, each of eight KV heads selects independently. The newest page participates even before it has a completed centroid.*
+
 For the timed decode after a 64K prompt, the budget is 52 of 1,025 pages per KV head. The selector emits physical page IDs in logical order. The attention kernel follows those lists through a view of the existing packed allocation, avoiding a copy of the selected payload. Across 31 NVFP4 layers, this happens again for every generated token. [Integration and cache layout](../integrations/README.md)
 
 In eager vLLM, the first six-prompt experiment took 11.67 ms/token for centroid versus 10.60 ms/token dense. We profiled a single prompt with two intermediate controls. First we captured every selection from an online run and replayed those exact IDs on the GPU. Then we kept the replayed IDs and re-enabled metadata updates. Both controls reproduced the online sparse token sequence. Their mean paired increments accounted for the roughly 1 ms regression:
@@ -60,6 +77,10 @@ We tested graph and eager execution for both attention policies in four isolated
 | --- | ---: | ---: |
 | Dense NVFP4 | 10.560 ms | 7.126 ms |
 | Online centroid, 5% | 11.464 ms | **6.725 ms** |
+
+![Median H200 time per output token at batch 1 and 64K. Dense and centroid take 10.560 and 11.464 ms in eager mode, then 7.126 and 6.725 ms with CUDA Graph replay.](figures/h200-tpot.png)
+
+*Each bar is the median of four timed requests on the same prompt. The centroid path costs 0.904 ms/token in eager mode and saves 0.401 ms/token under graph replay.*
 
 Both validation requests recorded one full-model replay on each of the 64 decode steps. The sparse graph captured updates in every NVFP4 layer. Within each attention policy, graph and eager produced identical sequences of 65 token IDs. The two policies both opened with the requested identification phrase, **“vapor lantern,”** then produced different continuations. The final four-arm rental took about ten minutes and cost an estimated **$0.90**. [Raw timings, output hashes, and environment](../results/vllm-graph-64k/README.md)
 
