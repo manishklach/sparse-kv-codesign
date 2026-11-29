@@ -6,7 +6,7 @@ Sparse KV Co-Design studies how much long-context attention latency can be remov
 
 ![Median H200 TPOT for dense NVFP4 and online centroid at 64K. Eager: 10.560 and 11.464 ms/token. CUDA Graph: 7.126 and 6.725 ms/token.](docs/figures/h200-tpot.png)
 
-Each bar is the median of four requests on the same prompt. All 65 generated tokens matched between eager and graph replay within each attention mode.
+Each bar is the median of four requests on the same retrieval prompt using Llama 3.1 8B Instruct with BF16 weights, one BF16 boundary layer, and 31 NVFP4 layers. TPOT averages the 64 in-process token-delivery intervals after the first token, including the final page close. All 65 generated tokens matched between eager and graph replay within each attention mode.
 
 ## How the centroid selector works
 
@@ -90,13 +90,21 @@ The [H200 dispatch profile](results/vllm-centroid-profile/README.md) reproduces 
 
 ## Reproduce the GPU experiments
 
-The measured environment used one H200 SXM, CUDA toolkit 12.8, and PyTorch 2.9.1+cu128. The CUDA paths build against the pinned [kv4-hopper checkout](https://github.com/thomaszhang2661/kv4-hopper/tree/a24c3c82dd8067c9df3c7eb41540f2a1ddf9fce4). The Python drivers create inputs, verify outputs, and time native C++/CUDA code.
+The early attention microbenchmarks used one H200 SXM, CUDA toolkit 12.8, and PyTorch 2.9.1+cu128. The full-model graph experiment used CUDA toolkit 13.2, PyTorch 2.14.0+cu130, and vLLM 0.33.0. See the [vLLM setup and calibration instructions](integrations/README.md) and the [recorded H200 environment](results/vllm-graph-64k/environment.log). The CUDA paths build against the pinned [kv4-hopper checkout](https://github.com/thomaszhang2661/kv4-hopper/tree/a24c3c82dd8067c9df3c7eb41540f2a1ddf9fce4). The Python drivers create inputs, verify outputs, and time native C++/CUDA code.
 
 | Experiment | Entrypoint | Artifacts |
 | --- | --- | --- |
 | Dense FP8 XQA vs. NVFP4 | [bench/run_hopper_baseline.sh](bench/run_hopper_baseline.sh) | [Commands, logs, and CSVs](results/h200-baseline/README.md) |
 | Dense vs. preselected NVFP4 | [bench/preselected_hopper.py](bench/preselected_hopper.py) | [Commands, logs, and CSV](results/h200-preselected/README.md) |
 | Quest-style selection plus NVFP4 | [bench/quest_hopper.py](bench/quest_hopper.py) | [Commands, logs, and CSV](results/h200-quest/README.md) |
+| Direct and cascaded centroid selectors | [Trace replay](bench/grouped_llama.py) | [H200 selector results](results/h200-centroids/README.md) |
+| Dense and online centroid, eager and graph | [Four-arm comparison](bench/compare_vllm_graphs.py) | [Raw request records and parity checks](results/vllm-graph-64k/README.md) |
+
+To verify the published graph summary locally from the bundled request records, run this command from the repository root. It requires Python and runs on CPU.
+
+```sh
+python bench/compare_vllm_graphs.py results/vllm-graph-64k --summarize-only
+```
 
 ## Co-design roadmap
 
@@ -108,4 +116,4 @@ The [research roadmap](ROADMAP.md) details the six-prompt H200 run, its budget, 
 
 See the [design specification](docs/spec.md) for the experiment protocol, accelerator architecture, and milestone criteria. The GPU work builds on [kv4-hopper](https://github.com/thomaszhang2661/kv4-hopper), and the min/max scorer follows [Quest](https://proceedings.mlr.press/v235/tang24l.html).
 
-The [six-prompt CUDA Graph harness](integrations/README.md#six-held-out-prompts) extends this comparison to the frozen retrieval and two-hop suite, with per-prompt TPOT, token parity and answer accuracy.
+The [six-prompt CUDA Graph harness](integrations/README.md#six-held-out-prompts) extends this comparison to the frozen retrieval and two-hop suite, with per-prompt TPOT, token parity and answer accuracy. Six-prompt graph measurements are pending. The 128K results above cover attention microbenchmarks.
