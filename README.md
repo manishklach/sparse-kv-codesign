@@ -59,6 +59,8 @@ See the [local results and methodology](results/local-oracle/README.md) and the 
 
 The [64K Llama trace study](results/llama64k/README.md) replays real BF16 Q/K/V captured on one H200. Per-KV-head Quest improved retained mass and output agreement over shared Quest in all eight tested prompt, layer, and budget combinations. The results cover four attention snapshots.
 
+The [H200 per-KV-head NVFP4 replay](results/h200-grouped/README.md) uses those same snapshots with a packed 4-bit cache. Independent per-head lists cut attention time when supplied in advance. The measured Quest-style selector cost more than that saving, and per-head ranking improved output agreement in six of eight cases.
+
 ## Reproduce the GPU experiments
 
 The measured environment used one H200 SXM, CUDA toolkit 12.8, and PyTorch 2.9.1+cu128. The CUDA paths build against the pinned [kv4-hopper checkout](https://github.com/thomaszhang2661/kv4-hopper/tree/a24c3c82dd8067c9df3c7eb41540f2a1ddf9fce4). The Python drivers create inputs, verify outputs, and time native C++/CUDA code.
