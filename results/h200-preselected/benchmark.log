@@ -1,0 +1,34 @@
+[1/2] /usr/local/cuda/bin/nvcc --generate-dependencies-with-compile --dependency-output decode_fp4.cuda.o.d -DTORCH_EXTENSION_NAME=kv4_decode_fp4 -DTORCH_API_INCLUDE_EXTENSION_H -I/root/kv4-hopper/kv4/cuda -isystem /usr/local/lib/python3.12/dist-packages/torch/include -isystem /usr/local/lib/python3.12/dist-packages/torch/include/torch/csrc/api/include -isystem /usr/local/cuda/include -isystem /usr/include/python3.12 -D__CUDA_NO_HALF_OPERATORS__ -D__CUDA_NO_HALF_CONVERSIONS__ -D__CUDA_NO_BFLOAT16_CONVERSIONS__ -D__CUDA_NO_HALF2_OPERATORS__ --expt-relaxed-constexpr --compiler-options '-fPIC' -O3 -std=c++20 -gencode=arch=compute_90a,code=sm_90a --use_fast_math -lineinfo -U__CUDA_NO_HALF_OPERATORS__ -U__CUDA_NO_HALF_CONVERSIONS__ -U__CUDA_NO_HALF2_OPERATORS__ -c /root/kv4-hopper/kv4/cuda/decode_fp4.cu -o decode_fp4.cuda.o
+/root/kv4-hopper/kv4/cuda/decode_fp4.cu(43): warning #177-D: variable "<unnamed>::GQA" was declared but never referenced
+  constexpr int GQA = 4;
+                ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+ptxas info    : (C7519) warpgroup.arrive is injected in around line 113257 by compiler to allow use of registers in GMMA in function '_ZN46_GLOBAL__N__cf2e42a7_13_decode_fp4_cu_d6e9bc9f19decode_nvfp4_kernelILi2ELb0ELb0ELi2ELb1ELi4EEEvPKhS2_S2_S2_PK6__halfPfS6_iiffjjS2_PKiS8_i'
+ptxas info    : (C7520) Potential Performance Loss: wgmma.mma_async instructions are serialized due to program dependence on compiler-inserted WG.AR in divergent path in the function '_ZN46_GLOBAL__N__cf2e42a7_13_decode_fp4_cu_d6e9bc9f19decode_nvfp4_kernelILi2ELb0ELb0ELi2ELb1ELi4EEEvPKhS2_S2_S2_PK6__halfPfS6_iiffjjS2_PKiS8_i'
+ptxas info    : (C7512) Potential Performance Loss: wgmma.mma_async instructions are serialized due to insufficient register resources for the function '_ZN46_GLOBAL__N__cf2e42a7_13_decode_fp4_cu_d6e9bc9f19decode_nvfp4_kernelILi2ELb0ELb1ELi0ELb0ELi4EEEvPKhS2_S2_S2_PK6__halfPfS6_iiffjjS2_PKiS8_i'
+ptxas info    : (C7512) Potential Performance Loss: wgmma.mma_async instructions are serialized due to insufficient register resources for the function '_ZN46_GLOBAL__N__cf2e42a7_13_decode_fp4_cu_d6e9bc9f19decode_nvfp4_kernelILi2ELb1ELb1ELi0ELb0ELi4EEEvPKhS2_S2_S2_PK6__halfPfS6_iiffjjS2_PKiS8_i'
+ptxas info    : (C7519) warpgroup.arrive is injected in around line 18647 by compiler to allow use of registers in GMMA in function '_ZN46_GLOBAL__N__cf2e42a7_13_decode_fp4_cu_d6e9bc9f19decode_nvfp4_kernelILi2ELb0ELb0ELi2ELb0ELi4EEEvPKhS2_S2_S2_PK6__halfPfS6_iiffjjS2_PKiS8_i'
+ptxas info    : (C7520) Potential Performance Loss: wgmma.mma_async instructions are serialized due to program dependence on compiler-inserted WG.AR in divergent path in the function '_ZN46_GLOBAL__N__cf2e42a7_13_decode_fp4_cu_d6e9bc9f19decode_nvfp4_kernelILi2ELb0ELb0ELi2ELb0ELi4EEEvPKhS2_S2_S2_PK6__halfPfS6_iiffjjS2_PKiS8_i'
+[2/2] c++ decode_fp4.cuda.o -shared -L/usr/local/lib/python3.12/dist-packages/torch/lib -lc10 -lc10_cuda -ltorch_cpu -ltorch_cuda -ltorch -ltorch_python -L/usr/local/cuda/lib64 -lcudart -o kv4_decode_fp4.so
+[1/2] /usr/local/cuda/bin/nvcc --generate-dependencies-with-compile --dependency-output merge.cuda.o.d -DTORCH_EXTENSION_NAME=kv4_merge -DTORCH_API_INCLUDE_EXTENSION_H -isystem /usr/local/lib/python3.12/dist-packages/torch/include -isystem /usr/local/lib/python3.12/dist-packages/torch/include/torch/csrc/api/include -isystem /usr/local/cuda/include -isystem /usr/include/python3.12 -D__CUDA_NO_HALF_OPERATORS__ -D__CUDA_NO_HALF_CONVERSIONS__ -D__CUDA_NO_BFLOAT16_CONVERSIONS__ -D__CUDA_NO_HALF2_OPERATORS__ --expt-relaxed-constexpr --compiler-options '-fPIC' -O3 -std=c++20 -gencode=arch=compute_90a,code=sm_90a --use_fast_math -U__CUDA_NO_BFLOAT16_CONVERSIONS__ -c /root/kv4-hopper/kv4/cuda/merge.cu -o merge.cuda.o
+[2/2] c++ merge.cuda.o -shared -L/usr/local/lib/python3.12/dist-packages/torch/lib -lc10 -lc10_cuda -ltorch_cpu -ltorch_cuda -ltorch -ltorch_python -L/usr/local/cuda/lib64 -lcudart -o kv4_merge.so
+context=65536 seed=101 percent=100 best 46.40 us, splits=16
+context=65536 seed=101 percent=5 best 19.42 us, splits=8
+context=65536 seed=101 percent=10 best 22.30 us, splits=16
+context=65536 seed=102 percent=100 best 46.02 us, splits=16
+context=65536 seed=102 percent=5 best 19.26 us, splits=8
+context=65536 seed=102 percent=10 best 22.43 us, splits=8
+context=65536 seed=103 percent=100 best 46.05 us, splits=16
+context=65536 seed=103 percent=5 best 19.12 us, splits=8
+context=65536 seed=103 percent=10 best 22.40 us, splits=16
+context=131072 seed=101 percent=100 best 68.34 us, splits=32
+context=131072 seed=101 percent=5 best 22.67 us, splits=16
+context=131072 seed=101 percent=10 best 25.46 us, splits=16
+context=131072 seed=102 percent=100 best 68.67 us, splits=32
+context=131072 seed=102 percent=5 best 22.50 us, splits=16
+context=131072 seed=102 percent=10 best 25.98 us, splits=16
+context=131072 seed=103 percent=100 best 69.04 us, splits=32
+context=131072 seed=103 percent=5 best 22.45 us, splits=16
+context=131072 seed=103 percent=10 best 26.08 us, splits=16
