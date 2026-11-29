@@ -85,6 +85,8 @@ The measured environment used one H200 SXM, CUDA toolkit 12.8, and PyTorch 2.9.1
 
 ## Co-design roadmap
 
+The [research roadmap](ROADMAP.md) details the six-prompt H200 run, its budget, how to interpret the five follow-up prompts, and the conditions for moving to 128K and RTL.
+
 1. Compare query-aware selectors on model-generated traces at matched page budgets and quality. Record selector time, effective reads, and serving latency.
 2. Replay selected-page traces in a digital memory model. Vary metadata placement, page layout, and fetch scheduling, and account for weights and other full-token work in latency and energy estimates.
 3. Implement and verify the subsystem that drives a gain in RTL if the full-token result holds under realistic timing and area assumptions.
