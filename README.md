@@ -1,10 +1,38 @@
 # Sparse KV Co-Design
 
-Research prototype for hardware–software co-design of sparse 4-bit KV-cache decoding at batch 1. The project compares GPU execution on NVIDIA Hopper with a proposed digital accelerator for page selection and fetch.
+Sparse KV Co-Design studies how much long-context attention latency can be removed by fetching only selected pages of a 4-bit key/value cache. It benchmarks CUDA attention on NVIDIA Hopper at batch 1, then uses those measurements to guide a proposed digital page-selection and fetch subsystem.
 
-**Current status.** The CPU traffic model and H200 benchmarks for dense attention, preselected pages, and CUDA Quest-style selection are available. End-to-end TPOT, model quality, a timing and energy model, and RTL are research milestones.
+On one H200 SXM, fetching 5% preselected pages cut paged NVFP4 attention latency by **2.39× at 64K** and **3.05× at 128K**. Adding the tested Quest-style selector reduced the best gain to **1.10× at 128K**, and the shared selector missed most planted targets. The measurements expose two constraints for the next design: page ranking must cost less than the fetch time it saves, and selected pages must preserve the attention that matters.
 
-## Quick start
+## How the GPU path works
+
+1. Pack K/V into 64-token NVFP4 pages with scales, and keep four BF16 attention sinks in a separate allocation.
+2. Supply a compact block table and an active length to the upstream Hopper paged decoder. The preselected path translates supplied logical IDs into physical page IDs. The query-aware path computes scores from FP16 per-channel key minima and maxima on the GPU, selects top-k, and orders the selected IDs before constructing the table.
+3. Run split-KV attention over the selected packed pages in place, then merge the partial results and BF16 sinks. The dense control uses all pages through the same attention path.
+
+The current selector takes the maximum score over query heads and shares one page list across all heads. The newest partial page stays within the rounded-up page budget. The benchmark builds key summaries before timing. The [CUDA code](cuda/quest_pages.cu) and [design specification](docs/spec.md) describe the layout and remaining integration work.
+
+## Measured H200 results
+
+Median batch-1 attention latency in microseconds. Each group uses the dense control from its own run. Speedup is dense latency divided by the corresponding sparse latency.
+
+| Context | Dense NVFP4 | 5% preselected | Speedup | 10% preselected | Speedup |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 64K | 46.05 | 19.26 | 2.39× | 22.40 | 2.06× |
+| 128K | 68.67 | 22.50 | 3.05× | 25.98 | 2.64× |
+
+| Context | Budget | Dense NVFP4 | Selector alone | Selection + attention | Speedup |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 64K | 5% | 45.96 | 38.71 | 52.29 | 0.88× |
+| 64K | 10% | 45.96 | 38.50 | 55.85 | 0.82× |
+| 128K | 5% | 68.34 | 45.03 | 62.26 | 1.10× |
+| 128K | 10% | 68.34 | 62.13 | 82.28 | 0.83× |
+
+The sparse CUDA path passed the FP32 reference check over the selected pages, and full-budget selection matched the dense output at the same split count. **Output agreement with dense attention depends on page selection.** On synthetic diffuse queries, the shared selector retained about as much attention mass as its page budget. It selected the planted remote target in **1 of 12** focused query and budget cases.
+
+A separate [dense kernel baseline](results/h200-baseline/README.md) compares NVFP4 with FP8 XQA at batch 1 and reports **1.66× at 64K** and **1.93× at 128K** using eager CUDA-event timing. The sparse tables use CUDA graph replay and compare against paged NVFP4. All experiments use synthetic tensors with Llama-3.1-8B head geometry. Model-generated quality, serving time per output token, online metadata maintenance, actual HBM traffic counters, and energy remain unmeasured.
+
+## Reproduce the CPU traffic model
 
 Requires a C++17 compiler and CMake 3.24 or newer. CMake downloads a
 checksum-pinned copy of nlohmann/json if a compatible package is unavailable.
@@ -17,19 +45,22 @@ ctest --test-dir build --output-on-failure
 ./build/kv_traffic traces/synthetic_64k.json
 ```
 
-The example represents one synthetic decode step at 64K context with explicit selected page IDs. The CLI reports modeled byte counts and idealized byte ratios. It charges reads for the supplied selector metadata and for weight traffic in each path. The fixture contains no model outputs or device measurements.
+The example models one 64K decode step with explicit selected page IDs. It counts weight reads, packed KV payload, and selector metadata, producing **12.29 GB** for dense FP8 and **8.37 GB** for sparse NVFP4. The **1.47×** ratio is an estimate of read-byte reduction under the fixture's assumptions. The [trace format](docs/trace-format.md) documents the accounting.
 
-## Repository
+## Reproduce the GPU experiments
 
-| Path | Contents |
-| --- | --- |
-| [docs/spec.md](docs/spec.md) | Research question, experimental protocol, accelerator architecture, and milestones |
-| [docs/trace-format.md](docs/trace-format.md) | Input format, accounting rules, and capture roadmap |
-| [sim/traffic.cpp](sim/traffic.cpp) | C++ trace validation and traffic accounting |
-| [traces/synthetic_64k.json](traces/synthetic_64k.json) | Deterministic smoke-test input |
-| [tests](tests) | Byte accounting and validation tests |
-| [H200 baseline](results/h200-baseline/README.md) | Correctness checks, benchmark results, and reproduction commands |
-| [H200 preselected pages](results/h200-preselected/README.md) | Sparse C++/CUDA path, setup, and 5% and 10% results |
-| [H200 Quest-style selection](results/h200-quest/README.md) | GPU selector cost, combined latency, and dense-output comparisons |
+The measured environment used one H200 SXM, CUDA toolkit 12.8, and PyTorch 2.9.1+cu128. The CUDA paths build against the pinned [kv4-hopper checkout](https://github.com/thomaszhang2661/kv4-hopper/tree/a24c3c82dd8067c9df3c7eb41540f2a1ddf9fce4). The Python drivers create inputs, verify outputs, and time native C++/CUDA code.
 
-Read the [design specification](docs/spec.md) before collecting traces or comparing speedups.
+| Experiment | Entrypoint | Artifacts |
+| --- | --- | --- |
+| Dense FP8 XQA vs. NVFP4 | [bench/run_hopper_baseline.sh](bench/run_hopper_baseline.sh) | [Commands, logs, and CSVs](results/h200-baseline/README.md) |
+| Dense vs. preselected NVFP4 | [bench/preselected_hopper.py](bench/preselected_hopper.py) | [Commands, logs, and CSV](results/h200-preselected/README.md) |
+| Quest-style selection plus NVFP4 | [bench/quest_hopper.py](bench/quest_hopper.py) | [Commands, logs, and CSV](results/h200-quest/README.md) |
+
+## Co-design roadmap
+
+1. Compare query-aware selectors on model-generated traces at matched page budgets and quality. Record selector time, effective reads, and serving latency.
+2. Replay selected-page traces in a digital memory model. Vary metadata placement, page layout, and fetch scheduling, and account for weights and other full-token work in latency and energy estimates.
+3. Implement and verify the subsystem that drives a gain in RTL if the full-token result holds under realistic timing and area assumptions.
+
+See the [design specification](docs/spec.md) for the experiment protocol, accelerator architecture, and milestone criteria. The GPU work builds on [kv4-hopper](https://github.com/thomaszhang2661/kv4-hopper), and the min/max scorer follows [Quest](https://proceedings.mlr.press/v235/tang24l.html).
