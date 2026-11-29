@@ -95,7 +95,7 @@ def verify_online_writer(torch, extension):
     print("Verified online centroid against decoded packed keys after chunked writes", flush=True)
 
 
-def run(engine, integration, sampling, mode, name, ids, expected):
+def run(engine, integration, sampling, mode, name, ids, expected, *, graph=False):
     integration.enabled = mode == "centroid"
     before = dict(integration.stats)
     received = []
@@ -109,13 +109,14 @@ def run(engine, integration, sampling, mode, name, ids, expected):
     if len(received) != OUTPUT_TOKENS:
         raise RuntimeError(f"{name}/{mode}: unexpected output token count {len(received)}")
     counts = {key: integration.stats[key] - before[key] for key in before}
-    if mode == "centroid" and not (counts["sparse_calls"] and counts["decode_update_calls"]):
+    if mode == "centroid" and not graph and not (counts["sparse_calls"] and counts["decode_update_calls"]):
         raise RuntimeError("sparse dispatch or online updates did not run")
     lines = [line for line in completion.text.splitlines() if line.strip()]
     first_line = lines[0] if lines else ""
     return dict(case=name, mode=mode, prompt_tokens=len(ids), generated_tokens=len(received),
                 expected=expected, first_line=first_line,
                 exact_match=normalize(first_line) == normalize(expected),
+                generated_sha256=hashlib.sha256(",".join(map(str, completion.token_ids)).encode()).hexdigest(),
                 ttft_ms=1000 * (received[0] - start),
                 tpot_ms=1000 * (received[-1] - received[0]) / (len(received) - 1),
                 token_sha256=hashlib.sha256(",".join(map(str, ids)).encode()).hexdigest(), **counts)

@@ -21,3 +21,20 @@ python -u bench/vllm_centroid_replay.py runs/vllm-centroid/paired.jsonl \
 ```
 
 The benchmark streams tokens through the in-process vLLM scheduler. TPOT is wall time between the first and last output tokens divided by 64. Both arms generate 65 tokens for each 65,536-token prompt, so the timed decode consumes one complete new page. It records TTFT, first-line answer exact match, and sparse dispatch and update counts. HTTP transport is outside the measurement.
+
+## Full-model CUDA Graph comparison at 64K
+
+The [comparison driver](../bench/compare_vllm_graphs.py) prepares four isolated vLLM processes for dense NVFP4 and 5% online centroid, each under eager execution and full decode graph replay. Each process fixes its attention mode **before** loading the engine. Graph arms request vLLM 0.33.0's `FULL_DECODE_ONLY` with capture size 1. All arms disable torch.compile and prefix caching and use the same upstream calibration. Prefill runs eagerly, including centroid construction and BF16 sink setup.
+
+The [CUDA plan](../cuda/quest_pages.cu) uses a fixed 52-entry row per KV head. Score and selection kernels read the live device sequence length on replay. Only interior pages are scored. Selection uses the current physical block table and emits the first page, the selected interior pages in logical order, and the current tail. Each output length includes just the live tokens in that tail. The packed writer and online update execute in the graph and read the current slot mapping. This benchmark targets lengths 65,537 through 65,600, covering all 64 offsets of the new page. vLLM's one-token capture placeholder also has a valid plan.
+
+The CUDA preflight in the centroid graph arm compares replayed page IDs and lengths against the eager selector while changing queries, lengths and physical page assignments. A second replay check crosses page boundaries and compares finalized centroids against decoded packed keys. The vLLM validation request checks capture of all 31 NVFP4 layers, including the sparse writer updates, and observes one full-model graph replay per decode step. Replay counting is removed before timing.
+
+With the environment above, preview the commands locally:
+
+```sh
+python bench/compare_vllm_graphs.py runs/graph-64k --dry-run \
+    --calibration ../kv4-hopper/results/calib/Llama-3.1-8B.pt
+```
+
+On a prepared H200, removing `--dry-run` executes the comparison. The driver uses the same 65,536-token retrieval prompt as the dispatch profile. Each process warms at that length and then times four full requests. TPOT covers all 64 token-delivery intervals including the page close. Setup, warmup and capture are outside timing. Unlike the earlier precomputed-ID profile, this experiment requires no first-step remapping. Arms run in blocks by process, so small cross-arm differences can include clock or run-order drift. The summary checks prompt identity and all 65 generated token IDs between graph and eager within each attention mode, then reports median TPOT and speedup. Rebuild the summary from the four JSONL files with `--summarize-only`. H200 runtime validation and measurements are pending.

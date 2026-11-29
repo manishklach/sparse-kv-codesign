@@ -182,12 +182,16 @@ std::tuple<at::Tensor, at::Tensor> quest_plan(const at::Tensor& bounds,
 template<int channels, bool shortlist, bool physical = false>
 __global__ void score_centroids(const __half* means, const __half* query,
                                 const std::int32_t* candidates, float* scores,
-                                const std::int32_t* table = nullptr)
+                                const std::int32_t* table = nullptr, const std::int32_t* live_length = nullptr)
 {
     const int lane = threadIdx.x % warp_size;
     const int head = threadIdx.x / warp_size;
     const int rank = blockIdx.x;
     const int row = head * gridDim.x + rank;
+    if (live_length && (rank + 2) * page_tokens >= *live_length) {
+        if (lane == 0) scores[row] = -CUDART_INF_F;
+        return;
+    }
     const int page = physical ? table[rank + 1] : shortlist ? candidates[row] : rank;
     const auto* mean = means + (page * kv_heads + head) * channels;
     float data[channels / warp_size];
@@ -221,12 +225,30 @@ __global__ void score_centroids(const __half* means, const __half* query,
 template<int items, bool final_plan, bool shortlist = false, bool first_pinned = false>
 __global__ void pick_centroids(const float* scores, int row_size,
     const std::int32_t* candidates, const std::int32_t* table, int wanted,
-    int tail, int active_tokens, std::int32_t* output, std::int32_t* lengths)
+    int tail, int active_tokens, std::int32_t* output, std::int32_t* lengths,
+    const std::int32_t* live_length = nullptr)
 {
     using Sort = cub::BlockRadixSort<float, selection_threads, items, int>;
     __shared__ typename Sort::TempStorage sort_storage;
     const int head = blockIdx.x;
     const int thread = threadIdx.x;
+    const int stride = wanted + 1 + int(first_pinned);
+    if (live_length) {
+        const int tokens = *live_length;
+        CUDA_KERNEL_ASSERT(tokens >= 0 && tokens <= (tail + 1) * page_tokens);
+        const int pages = (tokens + page_tokens - 1) / page_tokens;
+        // Match the eager dense fallback for short inputs; capture uses a
+        // one-token placeholder. Only entries covered by lengths are consumed.
+        if (pages <= 40) {
+            if (thread < pages) output[head * stride + thread] = table[thread] * kv_heads + head;
+            if (thread == 0) lengths[head] = tokens;
+            return;
+        }
+        const int budget = (pages + 19) / 20;
+        wanted = budget - 2;
+        tail = pages - 1;
+        active_tokens = tokens - (pages - budget) * page_tokens;
+    }
     float keys[items];
     int ids[items];
     #pragma unroll
@@ -270,7 +292,7 @@ __global__ void pick_centroids(const float* scores, int row_size,
         }
         int offset;
         Scan(scan_storage).ExclusiveSum(local_count, offset);
-        auto* row = output + head * (wanted + 1 + int(first_pinned));
+        auto* row = output + head * stride;
         #pragma unroll
         for (int i = 0; i < pages_per_thread; ++i) {
             const int page = start + i;
@@ -413,7 +435,8 @@ void update_centroids(const at::Tensor& packed, const at::Tensor& slots,
 }
 
 std::tuple<at::Tensor, at::Tensor> online_centroid_plan(
-    const at::Tensor& means, const at::Tensor& query, const at::Tensor& table, int valid_tokens)
+    const at::Tensor& means, const at::Tensor& query, const at::Tensor& table, int valid_tokens,
+    const at::Tensor& live_length = {})
 {
     TORCH_CHECK(valid_tokens > 0 && valid_tokens <= 1025 * page_tokens, "unsupported context");
     const int pages = (valid_tokens + page_tokens - 1) / page_tokens;
@@ -435,12 +458,18 @@ std::tuple<at::Tensor, at::Tensor> online_centroid_plan(
     auto lengths = at::empty({kv_heads}, table.options());
     const auto* q = reinterpret_cast<const __half*>(query.data_ptr<at::Half>());
     const auto* centroids = reinterpret_cast<const __half*>(means.data_ptr<at::Half>());
+    const int* live = nullptr;
+    if (live_length.defined()) {
+        TORCH_CHECK(live_length.device() == means.device() && live_length.scalar_type() == at::kInt &&
+                    live_length.numel() == 1, "expected one device sequence length");
+        live = live_length.data_ptr<int>();
+    }
     score_centroids<128, false, true><<<pages - 2, kv_heads * warp_size, 0, stream>>>(
-        centroids, q, nullptr, scores.data_ptr<float>(), table.data_ptr<std::int32_t>());
+        centroids, q, nullptr, scores.data_ptr<float>(), table.data_ptr<std::int32_t>(), live);
     pick_centroids<8, true, false, true><<<kv_heads, selection_threads, 0, stream>>>(
         scores.data_ptr<float>(), pages - 2, nullptr, table.data_ptr<std::int32_t>(),
         budget - 2, pages - 1, (budget - pages) * page_tokens + valid_tokens,
-        output.data_ptr<std::int32_t>(), lengths.data_ptr<std::int32_t>());
+        output.data_ptr<std::int32_t>(), lengths.data_ptr<std::int32_t>(), live);
     C10_CUDA_KERNEL_LAUNCH_CHECK();
     return {output, lengths};
 }
@@ -452,7 +481,13 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, module)
     module.def("scores", &quest_scores);
     module.def("centroid_plan", &centroid_plan);
     module.def("update_centroids", &update_centroids);
-    module.def("online_centroid_plan", &online_centroid_plan);
+    module.def("online_centroid_plan", [](const at::Tensor& m, const at::Tensor& q, const at::Tensor& t, int n) {
+        return online_centroid_plan(m, q, t, n);
+    });
+    module.def("graph_centroid_plan", [](const at::Tensor& m, const at::Tensor& q, const at::Tensor& t,
+                                         const at::Tensor& n) {
+        return online_centroid_plan(m, q, t, 1025 * page_tokens, n);
+    });
     module.def("plan", &quest_plan, pybind11::arg("bounds"), pybind11::arg("query"),
                pybind11::arg("table"), pybind11::arg("valid_tokens"),
                pybind11::arg("budget"), pybind11::arg("grouped") = false);

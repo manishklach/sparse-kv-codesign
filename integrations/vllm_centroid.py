@@ -10,6 +10,7 @@ from kv4_vllm.backend import KV4UltraQuantBackend, KV4UltraQuantImpl
 
 enabled = False
 maintain_metadata = True
+graph_plan = False
 plan_override = None
 stats = {"sparse_calls": 0, "update_calls": 0, "decode_update_calls": 0}
 
@@ -45,7 +46,7 @@ class CentroidImpl(KV4UltraQuantImpl):
 
     def _decode_attention(self, query, kv_cache, attn_metadata, Pi, centroids, PiT=None, layer=None):
         length = attn_metadata.max_seq_len
-        if not enabled or query.shape != (1, 32, 128) or not 2561 <= length <= 65600:
+        if not enabled or query.shape != (1, 32, 128) or (not graph_plan and not 2561 <= length <= 65600):
             return super()._decode_attention(query, kv_cache, attn_metadata, Pi, centroids, PiT, layer)
         from kv4.cuda import decode_fp4, merge
 
@@ -54,7 +55,9 @@ class CentroidImpl(KV4UltraQuantImpl):
         pages = self._kv4_pages(kv_cache)
         source = attn_metadata.block_table
         qh = merge.prep_q_rot(query, 8, True)
-        if plan_override is None:
+        if graph_plan:
+            blocks, lengths = extension().graph_centroid_plan(self._centroids, qh, source, attn_metadata.seq_lens)
+        elif plan_override is None:
             blocks, lengths = extension().online_centroid_plan(self._centroids, qh, source, length)
         else:
             blocks, lengths = plan_override(self, qh, source, length)
