@@ -4,6 +4,8 @@ Sparse KV Co-Design studies how much long-context attention latency can be remov
 
 On one H200 SXM, fetching 5% preselected pages cut paged NVFP4 attention latency by **2.39× at 64K** and **3.05× at 128K**. Adding the tested Quest-style selector reduced the best gain to **1.10× at 128K**, and the shared selector missed most planted targets. The measurements expose two constraints for the next design: page ranking must cost less than the fetch time it saves, and selected pages must preserve the attention that matters.
 
+Read the [research blog post](docs/from-pages-to-tokens.md) for the H200 experiments, the eager dispatch regression, and the 64K CUDA Graph result.
+
 ## How the GPU path works
 
 1. Pack K/V into 64-token NVFP4 pages with scales, and keep four BF16 attention sinks in a separate allocation.
