@@ -2,19 +2,34 @@
 
 Sparse KV Co-Design studies how much long-context attention latency can be removed by fetching only selected pages of a 4-bit key/value cache. It benchmarks CUDA attention on NVIDIA Hopper at batch 1, then uses those measurements to guide a proposed digital page-selection and fetch subsystem.
 
-On one H200 SXM, fetching 5% preselected pages cut paged NVFP4 attention latency by **2.39× at 64K** and **3.05× at 128K**. Adding the tested Quest-style selector reduced the best gain to **1.10× at 128K**, and the shared selector missed most planted targets. The measurements expose two constraints for the next design: page ranking must cost less than the fetch time it saves, and selected pages must preserve the attention that matters.
+**5.6% lower time per output token (TPOT)** on one H200 SXM at batch 1. On one 65,536-token prompt, full-model CUDA Graph replay took **7.126 ms/token** with dense NVFP4 and **6.725 ms/token** with 5% online centroid selection. The sparse timing includes page selection and online metadata updates. [Read the full blog post](docs/from-pages-to-tokens.md) · [Four-arm benchmark and raw timings](results/vllm-graph-64k/README.md)
 
-Read the [research blog post](docs/from-pages-to-tokens.md) for the H200 experiments, the eager dispatch regression, and the 64K CUDA Graph result.
+![Median H200 TPOT for dense NVFP4 and online centroid at 64K. Eager: 10.560 and 11.464 ms/token. CUDA Graph: 7.126 and 6.725 ms/token.](docs/figures/h200-tpot.png)
 
-## How the GPU path works
+Each bar is the median of four requests on the same prompt. All 65 generated tokens matched between eager and graph replay within each attention mode.
 
-1. Pack K/V into 64-token NVFP4 pages with scales, and keep four BF16 attention sinks in a separate allocation.
-2. Supply a compact block table and an active length to the upstream Hopper paged decoder. The preselected path translates supplied logical IDs into physical page IDs. The query-aware path computes scores from FP16 per-channel key minima and maxima on the GPU, selects top-k, and orders the selected IDs before constructing the table.
-3. Run split-KV attention over the selected packed pages in place, then merge the partial results and BF16 sinks. The dense control uses all pages through the same attention path.
+## How the centroid selector works
 
-The current selector takes the maximum score over query heads and shares one page list across all heads. The newest partial page stays within the rounded-up page budget. The benchmark builds key summaries before timing. The [CUDA code](cuda/quest_pages.cu) and [design specification](docs/spec.md) describe the layout and remaining integration work.
+Each of the eight KV heads selects pages independently. The newest page always participates, so decoding can use its tokens before the page closes and its centroid is ready.
+
+```mermaid
+flowchart TD
+    W["Append K/V to a packed 64-token page"] --> P["NVFP4 page pool"]
+    W -->|"When the page closes"| M["Average its decoded keys per KV head<br/>Store 128 FP16 centroid channels"]
+    M --> S["Score each interior page centroid against four query heads<br/>Use the largest dot product as its score"]
+    Q["Current query for one KV head group"] --> S
+    S --> K["Keep the 50 highest-scoring interior pages"]
+    F["Always include the first and newest pages"] --> L["Build a 52-page list for this KV head<br/>Map to physical IDs in logical order"]
+    K --> L
+    L --> A["Attend to selected packed K/V<br/>Merge the BF16 sinks"]
+    P -->|"Read pages named by the list"| A
+```
+
+The 52-page budget shown here applies to the measured 64K decode. The decoder reads the selected pages directly from the packed cache and merges the four BF16 attention sinks. [CUDA implementation](cuda/quest_pages.cu) · [vLLM integration](integrations/README.md)
 
 ## Measured H200 results
+
+On one H200 SXM, fetching 5% preselected pages cut paged NVFP4 attention latency by **2.39× at 64K** and **3.05× at 128K**. Adding the tested Quest-style selector reduced the best gain to **1.10× at 128K**, and the shared selector missed most planted targets. The measurements expose two constraints for the next design: page ranking must cost less than the fetch time it saves, and selected pages must preserve the attention that matters.
 
 Median batch-1 attention latency in microseconds. Each group uses the dense control from its own run. Speedup is dense latency divided by the corresponding sparse latency.
 
@@ -32,7 +47,7 @@ Median batch-1 attention latency in microseconds. Each group uses the dense cont
 
 The sparse CUDA path passed the FP32 reference check over the selected pages, and full-budget selection matched the dense output at the same split count. **Output agreement with dense attention depends on page selection.** On synthetic diffuse queries, the shared selector retained about as much attention mass as its page budget. It selected the planted remote target in **1 of 12** focused query and budget cases.
 
-A separate [dense kernel baseline](results/h200-baseline/README.md) compares NVFP4 with FP8 XQA at batch 1 and reports **1.66× at 64K** and **1.93× at 128K** using eager CUDA-event timing. The sparse tables use CUDA graph replay and compare against paged NVFP4. All experiments use synthetic tensors with Llama-3.1-8B head geometry. Model-generated quality, serving time per output token, online metadata maintenance, actual HBM traffic counters, and energy remain unmeasured.
+A separate [dense kernel baseline](results/h200-baseline/README.md) compares NVFP4 with FP8 XQA at batch 1 and reports **1.66× at 64K** and **1.93× at 128K** using eager CUDA-event timing. The sparse tables use CUDA graph replay and compare against paged NVFP4. These early kernel benchmarks use synthetic tensors with Llama-3.1-8B head geometry. The serving runs above include online metadata updates. HBM traffic counters and energy remain unmeasured.
 
 ## Reproduce the CPU traffic model
 
@@ -72,8 +87,6 @@ The [CUDA centroid benchmark](results/h200-centroids/README.md) measured those s
 The [paired vLLM benchmark](results/vllm-centroid-64k/README.md) tested direct centroids with online updates at batch 1 and 64K. In eager vLLM, median time per output token increased from 10.60 to 11.67 ms. Both modes answered all six held-out prompts correctly by an opening-answer check, and both scored 2/6 on strict first-line exact match.
 
 The [H200 dispatch profile](results/vllm-centroid-profile/README.md) reproduces the regression on one 64K prompt. Median TPOT was 10.604 ms dense, 10.753 ms with precomputed sparse pages and 11.643 ms online. Paired controls attribute 0.397 ms/token to online metadata maintenance and 0.439 ms/token to live selection. The GPU timelines show shorter sparse decode kernels and larger gaps between launches.
-
-The [four-arm H200 benchmark](results/vllm-graph-64k/README.md) measured 7.126 ms/token for dense NVFP4 and **6.725 ms/token for 5% online centroid** with full-model CUDA Graph replay (5.62% lower). Eager TPOT was 10.560 and 11.464 ms respectively. All 65 generated tokens matched between eager and graph execution within each attention mode.
 
 ## Reproduce the GPU experiments
 
