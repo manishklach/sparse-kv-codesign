@@ -6,11 +6,15 @@ Research prototype for hardware–software co-design of sparse 4-bit KV-cache de
 
 ## Quick start
 
-Requires Python 3.10 or newer. Run from the repository root.
+Requires a C++17 compiler and CMake 3.24 or newer. CMake downloads a
+checksum-pinned copy of nlohmann/json if a compatible package is unavailable.
+Run from the repository root on Linux or WSL.
 
 ```sh
-python -m unittest discover -s tests -v
-python sim/traffic.py traces/synthetic_64k.json
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+ctest --test-dir build --output-on-failure
+./build/kv_traffic traces/synthetic_64k.json
 ```
 
 The example represents one synthetic decode step at 64K context with explicit selected page IDs. The CLI reports modeled byte counts and idealized byte ratios. It charges reads for the supplied selector metadata and for weight traffic in each path. The fixture contains no model outputs or device measurements.
@@ -21,7 +25,7 @@ The example represents one synthetic decode step at 64K context with explicit se
 | --- | --- |
 | [docs/spec.md](docs/spec.md) | Research question, experimental protocol, accelerator architecture, and milestones |
 | [docs/trace-format.md](docs/trace-format.md) | Input format, accounting rules, and capture roadmap |
-| [sim/traffic.py](sim/traffic.py) | Dependency-free trace validation and traffic accounting |
+| [sim/traffic.cpp](sim/traffic.cpp) | C++ trace validation and traffic accounting |
 | [traces/synthetic_64k.json](traces/synthetic_64k.json) | Deterministic smoke-test input |
 | [tests](tests) | Byte accounting and validation tests |
 
