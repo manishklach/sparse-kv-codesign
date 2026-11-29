@@ -125,6 +125,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     parser.add_argument("--calibration", type=Path, required=True)
+    parser.add_argument("--profile-paths", action="store_true")
     args = parser.parse_args()
     os.environ["KV4_CALIB"] = str(args.calibration.resolve())
     import torch
@@ -146,6 +147,10 @@ def main():
     for mode in ("dense", "centroid"):
         run(engine, integration, sampling, mode, "warmup", warmup, "white rain")
     print("Warmup complete", flush=True)
+    if args.profile_paths:
+        from profile_centroid_paths import compare
+        compare(engine, integration, sampling, prompt(tokenizer, CASES[0], CONTEXT), args.output)
+        return
     with args.output.open("w", encoding="utf-8") as output:
         for index, case in enumerate(CASES):
             ids = prompt(tokenizer, case, CONTEXT)

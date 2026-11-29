@@ -9,6 +9,8 @@ from torch.utils.cpp_extension import load
 from kv4_vllm.backend import KV4UltraQuantBackend, KV4UltraQuantImpl
 
 enabled = False
+maintain_metadata = True
+plan_override = None
 stats = {"sparse_calls": 0, "update_calls": 0, "decode_update_calls": 0}
 
 
@@ -27,7 +29,7 @@ class CentroidImpl(KV4UltraQuantImpl):
 
     def _store_kv(self, key, value, kv_cache, slot_mapping, layer):
         super()._store_kv(key, value, kv_cache, slot_mapping, layer)
-        if not enabled:
+        if not enabled or not maintain_metadata:
             return
         if not self._kv4_nv or self._kv4_k8 or self._kv4_c2 or self.num_kv_heads != 8:
             raise RuntimeError("centroids require the standard 8-head NVFP4 format")
@@ -47,12 +49,15 @@ class CentroidImpl(KV4UltraQuantImpl):
             return super()._decode_attention(query, kv_cache, attn_metadata, Pi, centroids, PiT, layer)
         from kv4.cuda import decode_fp4, merge
 
-        if not self._kv4_sinks or self._centroids is None:
+        if not self._kv4_sinks or (self._centroids is None and plan_override is None):
             raise RuntimeError("centroid decode requires BF16 sinks and online page metadata")
         pages = self._kv4_pages(kv_cache)
         source = attn_metadata.block_table
         qh = merge.prep_q_rot(query, 8, True)
-        blocks, lengths = extension().online_centroid_plan(self._centroids, qh, source, length)
+        if plan_override is None:
+            blocks, lengths = extension().online_centroid_plan(self._centroids, qh, source, length)
+        else:
+            blocks, lengths = plan_override(self, qh, source, length)
         splits = 8
         partial, softmax = decode_fp4.ext().decode_fp4_paged(
             pages.view(-1, 1, 9216), blocks, lengths, qh.view(8, 1, 8, 128),

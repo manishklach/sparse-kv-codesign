@@ -69,6 +69,8 @@ The [CUDA centroid benchmark](results/h200-centroids/README.md) measured those s
 
 The [paired vLLM benchmark](results/vllm-centroid-64k/README.md) tested direct centroids with online updates at batch 1 and 64K. In eager vLLM, median time per output token increased from 10.60 to 11.67 ms. Both modes answered all six held-out prompts correctly by an opening-answer check, and both scored 2/6 on strict first-line exact match.
 
+The [H200 dispatch profile](results/vllm-centroid-profile/README.md) reproduces the regression on one 64K prompt. Median TPOT was 10.604 ms dense, 10.753 ms with precomputed sparse pages and 11.643 ms online. Paired controls attribute 0.397 ms/token to online metadata maintenance and 0.439 ms/token to live selection. The GPU timelines show shorter sparse decode kernels and larger gaps between launches.
+
 ## Reproduce the GPU experiments
 
 The measured environment used one H200 SXM, CUDA toolkit 12.8, and PyTorch 2.9.1+cu128. The CUDA paths build against the pinned [kv4-hopper checkout](https://github.com/thomaszhang2661/kv4-hopper/tree/a24c3c82dd8067c9df3c7eb41540f2a1ddf9fce4). The Python drivers create inputs, verify outputs, and time native C++/CUDA code.

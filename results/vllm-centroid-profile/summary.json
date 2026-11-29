@@ -1,0 +1,174 @@
+{
+  "median_tpot_ms": {
+    "dense": 10.604159626555408,
+    "precomputed": 10.753395191083353,
+    "precomputed_updates": 11.18865865837073,
+    "online": 11.642880382068041
+  },
+  "paired_delta_us": {
+    "precomputed_minus_dense": [
+      151.03084308701398,
+      287.82231651897126,
+      186.6527785000116,
+      130.86795326440637
+    ],
+    "precomputed_updates_minus_precomputed": [
+      450.90941120944274,
+      248.58950859024276,
+      391.3343488608323,
+      496.3967616536795
+    ],
+    "online_minus_precomputed_updates": [
+      259.53366679863876,
+      598.9078254926774,
+      544.353604449757,
+      354.29463559199803
+    ]
+  },
+  "timeline": {
+    "dense-16.json.gz": {
+      "kernels": 470,
+      "gpu_span_us": 15805.322265625,
+      "gpu_busy_us": 6024.595703125,
+      "gpu_gap_us": 9780.7265625,
+      "kernel_counts": {
+        "other": 346,
+        "store_fp4_kernel": 31,
+        "prep_q_rot_kernel": 31,
+        "decode_nvfp4_kernel": 31,
+        "merge_sink_pool_kernel": 31
+      },
+      "kernel_time_us": {
+        "other": 4514.095999999998,
+        "store_fp4_kernel": 155.681,
+        "prep_q_rot_kernel": 32.15800000000001,
+        "decode_nvfp4_kernel": 1027.034,
+        "merge_sink_pool_kernel": 268.702
+      },
+      "host_launch_events": 470,
+      "host_launch_duration_sum_us": 1909.5210000000004
+    },
+    "dense-64.json.gz": {
+      "kernels": 470,
+      "gpu_span_us": 15694.806640625,
+      "gpu_busy_us": 6022.8759765625,
+      "gpu_gap_us": 9671.9306640625,
+      "kernel_counts": {
+        "other": 346,
+        "store_fp4_kernel": 31,
+        "prep_q_rot_kernel": 31,
+        "decode_nvfp4_kernel": 31,
+        "merge_sink_pool_kernel": 31
+      },
+      "kernel_time_us": {
+        "other": 4512.236000000003,
+        "store_fp4_kernel": 155.64599999999996,
+        "prep_q_rot_kernel": 31.776000000000018,
+        "decode_nvfp4_kernel": 1027.61,
+        "merge_sink_pool_kernel": 267.201
+      },
+      "host_launch_events": 470,
+      "host_launch_duration_sum_us": 1902.5329999999983
+    },
+    "online-16.json.gz": {
+      "kernels": 563,
+      "gpu_span_us": 19104.3349609375,
+      "gpu_busy_us": 5500.4658203125,
+      "gpu_gap_us": 13603.869140625,
+      "kernel_counts": {
+        "other": 346,
+        "store_fp4_kernel": 31,
+        "finalize_centroids": 31,
+        "prep_q_rot_kernel": 31,
+        "score_centroids": 31,
+        "pick_centroids": 31,
+        "decode_nvfp4_kernel": 31,
+        "merge_sink_pool_kernel": 31
+      },
+      "kernel_time_us": {
+        "other": 4509.1320000000005,
+        "store_fp4_kernel": 153.98499999999999,
+        "finalize_centroids": 25.664000000000016,
+        "prep_q_rot_kernel": 31.906000000000006,
+        "score_centroids": 104.48000000000002,
+        "pick_centroids": 239.80499999999995,
+        "decode_nvfp4_kernel": 235.999,
+        "merge_sink_pool_kernel": 170.59300000000005
+      },
+      "host_launch_events": 563,
+      "host_launch_duration_sum_us": 2909.086000000002
+    },
+    "online-64.json.gz": {
+      "kernels": 563,
+      "gpu_span_us": 17149.6767578125,
+      "gpu_busy_us": 5910.4169921875,
+      "gpu_gap_us": 11239.259765625,
+      "kernel_counts": {
+        "other": 346,
+        "store_fp4_kernel": 31,
+        "finalize_centroids": 31,
+        "prep_q_rot_kernel": 31,
+        "score_centroids": 31,
+        "pick_centroids": 31,
+        "decode_nvfp4_kernel": 31,
+        "merge_sink_pool_kernel": 31
+      },
+      "kernel_time_us": {
+        "other": 4508.911000000004,
+        "store_fp4_kernel": 155.22799999999998,
+        "finalize_centroids": 441.5369999999999,
+        "prep_q_rot_kernel": 31.775000000000016,
+        "score_centroids": 104.03200000000001,
+        "pick_centroids": 237.086,
+        "decode_nvfp4_kernel": 235.3870000000001,
+        "merge_sink_pool_kernel": 169.215
+      },
+      "host_launch_events": 563,
+      "host_launch_duration_sum_us": 2558.8249999999985
+    },
+    "precomputed-16.json.gz": {
+      "kernels": 470,
+      "gpu_span_us": 15627.955078125,
+      "gpu_busy_us": 5154.9580078125,
+      "gpu_gap_us": 10472.9970703125,
+      "kernel_counts": {
+        "other": 346,
+        "store_fp4_kernel": 31,
+        "prep_q_rot_kernel": 31,
+        "decode_nvfp4_kernel": 31,
+        "merge_sink_pool_kernel": 31
+      },
+      "kernel_time_us": {
+        "other": 4515.657000000001,
+        "store_fp4_kernel": 158.433,
+        "prep_q_rot_kernel": 32.290000000000006,
+        "decode_nvfp4_kernel": 245.43799999999993,
+        "merge_sink_pool_kernel": 175.52099999999996
+      },
+      "host_launch_events": 470,
+      "host_launch_duration_sum_us": 1855.8990000000006
+    },
+    "precomputed-64.json.gz": {
+      "kernels": 470,
+      "gpu_span_us": 15600.2490234375,
+      "gpu_busy_us": 5140.98828125,
+      "gpu_gap_us": 10459.2607421875,
+      "kernel_counts": {
+        "other": 346,
+        "store_fp4_kernel": 31,
+        "prep_q_rot_kernel": 31,
+        "decode_nvfp4_kernel": 31,
+        "merge_sink_pool_kernel": 31
+      },
+      "kernel_time_us": {
+        "other": 4507.437000000002,
+        "store_fp4_kernel": 155.07,
+        "prep_q_rot_kernel": 32.061000000000014,
+        "decode_nvfp4_kernel": 245.27700000000004,
+        "merge_sink_pool_kernel": 174.30300000000003
+      },
+      "host_launch_events": 470,
+      "host_launch_duration_sum_us": 2181.330000000005
+    }
+  }
+}
