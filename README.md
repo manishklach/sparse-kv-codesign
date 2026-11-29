@@ -1,4 +1,4 @@
-# WOW KV Co-Design
+# Sparse KV Co-Design
 
 Research prototype for hardware–software co-design of sparse 4-bit KV-cache decoding at batch 1. The project compares GPU execution on NVIDIA Hopper with a proposed digital accelerator for page selection and fetch.
 

@@ -13,7 +13,7 @@ The prototype targets Llama-3.1-8B on one Hopper GPU. The hardware study targets
 - Jet-QSparse combines block sparsity and NVFP4 on Blackwell. Its reported 1.94× end-to-end result uses dense BF16, batch 16, and GB300. [Jet-QSparse](https://arxiv.org/abs/2611.01022)
 - HyQuant combines 4-bit KV storage with high-precision tokens and reports end-to-end results on H100. [HyQuant](https://arxiv.org/abs/2608.27875)
 
-The intended contribution is a measured comparison of WOW and Quest with an identical page budget, plus a controlled study of whether co-designing page selection, physical layout, and fetch scheduling improves the latency–energy tradeoff. Run a focused prior-art review on the final mechanism before making a priority claim.
+The intended contribution is a measured comparison of attention-heat selector and Quest with an identical page budget, plus a controlled study of whether co-designing page selection, physical layout, and fetch scheduling improves the latency–energy tradeoff. Run a focused prior-art review on the final mechanism before making a priority claim.
 
 ## GPU experiment
 
@@ -25,9 +25,9 @@ Run decode at batch 1 with 64K and near-128K prompts. Reserve room for the compl
 | Dense NVFP4 | Quantization-only comparison using the released Hopper kernel. |
 | Preselected NVFP4 pages | Estimate sparse decode gains before selector overhead. Use real page lists as soon as available. |
 | Quest + sparse NVFP4 | Query-aware selector baseline. |
-| Frozen WOW + sparse NVFP4 | Test the value of the proposed selector at identical budgets and cache layout. |
+| Frozen attention-heat selector + sparse NVFP4 | Test the value of the proposed selector at identical budgets and cache layout. |
 
-Evaluate 5% and 10% page budgets with identical recent and sink page rules; charge mandatory pages against the budget. Select independently at the intended layer and head-group granularity, record any union across heads, and report effective pages fetched. Freeze WOW features, parameters, budget, tie-breaking and fallbacks before evaluating on held-out prompts. Use pinned development and held-out splits. Measure TPOT (median and tail), selector and kernel time, DRAM bytes where counters are available, retrieval and reasoning quality, and fallback frequency. Retain paired repetitions and uncertainty intervals. Use a prespecified quality tolerance before declaring a speed win.
+Evaluate 5% and 10% page budgets with identical recent and sink page rules; charge mandatory pages against the budget. Select independently at the intended layer and head-group granularity, record any union across heads, and report effective pages fetched. Freeze the selector features, parameters, budget, tie-breaking and fallbacks before evaluating on held-out prompts. Use pinned development and held-out splits. Measure TPOT (median and tail), selector and kernel time, DRAM bytes where counters are available, retrieval and reasoning quality, and fallback frequency. Retain paired repetitions and uncertainty intervals. Use a prespecified quality tolerance before declaring a speed win.
 
 ## Kernel and trace contract
 
@@ -51,7 +51,7 @@ First calibrate the memory model against synthetic contiguous and random reads, 
 | M0. Traffic model | Validated synthetic trace with auditable byte totals and tests. |
 | M1. Hopper baseline | Reproduce dense kernel correctness and measure matched FP8 and NVFP4 decode on a single GPU. |
 | M2. Sparse headroom | Preselected pages show a TPOT saving large enough to absorb measured selection overhead. |
-| M3. Selector evaluation | Frozen WOW and Quest compared on held-out quality, effective page reads and TPOT. |
+| M3. Selector evaluation | Frozen attention-heat selector and Quest compared on held-out quality, effective page reads and TPOT. |
 | M4. Accelerator model | Replay comparisons with realistic timing, full-token energy accounting and parameter sensitivity. |
 | M5. RTL | Implement the subsystem that drives the modeled gain and verify against replay traces. |
 
