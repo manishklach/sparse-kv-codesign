@@ -41,7 +41,7 @@ def masked_reference(q, qh, k, v, sink_k, sink_v, ids):
     return torch.einsum("bhgs,bhsd->bhgd", weights, torch.cat([sink_v.float(), value], dim=2))
 
 
-def run(path, selector, repetitions, flush):
+def run(path, selector, repetitions, flush, centroids=False):
     q, k, v = load_trace(path)
     k = (k.float() - k[:, :, :512].float().mean(dim=2, keepdim=True)).to(k.dtype)
     sink_k, sink_v = k[:, :, :SINK].contiguous(), v[:, :, :SINK].contiguous()
@@ -68,6 +68,12 @@ def run(path, selector, repetitions, flush):
     group_scores = selector.group_scores(bounds, qh)
     torch.testing.assert_close(group_scores, reference_scores, rtol=1e-5, atol=1e-3)
     torch.testing.assert_close(group_scores.amax(dim=0), shared_scores, atol=0, rtol=0)
+    if centroids:
+        rows = keys[0].reshape(HKV, count, PAGE, DIM).transpose(0, 1)
+        full = torch.cat([rows[:-1].mean(dim=2), rows[-1:, :, :PAGE - SINK].mean(dim=2)]).half().contiguous()
+        coarse = full[..., ::4].contiguous()
+        full_scores = torch.einsum("phd,hgd->hpg", full.float(), query[0]).amax(dim=-1)
+        coarse_scores = torch.einsum("phd,hgd->hpg", coarse.float(), query[0, ..., ::4]).amax(dim=-1)
 
     def attend(prepared, blocks, active, splits, grouped=False):
         if grouped:
@@ -82,30 +88,39 @@ def run(path, selector, repetitions, flush):
     def dense(splits):
         return attend(merge.prep_q_rot(q, HKV), table, lengths, splits)
 
-    def select(prepared, budget, grouped):
-        return selector.plan(bounds, prepared, table, valid, budget, grouped)
+    def select(prepared, budget, method):
+        if method in ("centroid128", "centroid32_then128"):
+            candidates = 80 if method == "centroid32_then128" else 0
+            return selector.centroid_plan(full, coarse, prepared, table, valid, budget, candidates)
+        return selector.plan(bounds, prepared, table, valid, budget, method == "per_kv_head")
 
-    def sparse(budget, splits, grouped):
+    def sparse(budget, splits, method):
         prepared = merge.prep_q_rot(q, HKV)
-        blocks, active = select(prepared, budget, grouped)
-        return attend(prepared, blocks, active, splits, grouped)
+        blocks, active = select(prepared, budget, method)
+        return attend(prepared, blocks, active, splits, method != "shared")
 
-    all_blocks, all_lengths = select(qh, count, True)
-    torch.testing.assert_close(all_blocks.long(), table.long() * HKV + head_ids, atol=0, rtol=0)
-    torch.testing.assert_close(all_lengths, lengths.expand(HKV), atol=0, rtol=0)
     dense_output = dense(16)
-    torch.testing.assert_close(attend(qh, all_blocks, all_lengths, 16, True),
-                               dense_output, atol=0, rtol=0)
+    for method in (("per_kv_head", "centroid128") if centroids else ("per_kv_head",)):
+        all_blocks, all_lengths = select(qh, count, method)
+        torch.testing.assert_close(all_blocks.long(), table.long() * HKV + head_ids, atol=0, rtol=0)
+        torch.testing.assert_close(all_lengths, lengths.expand(HKV), atol=0, rtol=0)
+        torch.testing.assert_close(attend(qh, all_blocks, all_lengths, 16, True),
+                                   dense_output, atol=0, rtol=0)
 
     graphs = {("dense", 100, "combined", splits): capture(lambda: dense(splits))
               for splits in (8, 16, 32)}
     details = {}
     plans = {}  # Retain externally allocated graph inputs until replay completes.
-    for name, grouped in (("shared", False), ("per_kv_head", True)):
-        for percent in (5, 10):
+    methods = ("shared", "per_kv_head")
+    if centroids:
+        methods += ("centroid128", "centroid32_then128")
+    for name in methods:
+        grouped = name != "shared"
+        for percent in ((5,) if centroids else (5, 10)):
             budget = math.ceil(count * percent / 100)
-            blocks, active = select(qh, budget, grouped)
+            blocks, active = select(qh, budget, name)
             plans[name, percent] = (blocks, active)
+            assert (active == valid - (count - budget) * PAGE).all()
             if grouped:
                 assert torch.equal(blocks.remainder(HKV).long(), head_ids.expand(-1, budget))
                 logical = physical_to_logical[blocks.long() // HKV]
@@ -114,12 +129,21 @@ def run(path, selector, repetitions, flush):
                 logical = physical_to_logical[blocks.long()].expand(HKV, -1)
                 ranking = shared_scores.expand(HKV, -1)
             assert (logical[:, 1:] > logical[:, :-1]).all() and (logical[:, -1] == count - 1).all()
-            cutoff = ranking[:, :-1].topk(budget - 1).values[:, -1:]
-            assert (ranking.gather(1, logical[:, :-1]) >= cutoff).all()
+            if name == "centroid128":
+                ranking = full_scores
+            rank_window = ranking[:, :-1]
+            if name == "centroid32_then128":
+                candidates = coarse_scores[:, :-1].topk(79).indices
+                assert (logical[:, :-1, None] == candidates[:, None, :]).any(dim=-1).all()
+                ranking = full_scores
+                rank_window = full_scores.gather(1, candidates)
+            cutoff = rank_window.topk(budget - 1).values[:, -1:]
+            tolerance = 1e-3 if name.startswith("centroid") else 0.0
+            assert (ranking.gather(1, logical[:, :-1]) >= cutoff - tolerance).all(), name
             expected = masked_reference(q, qh, keys, values, sink_k, sink_v, logical)
-            graphs[name, percent, "selector", 0] = capture(lambda: select(qh, budget, grouped))
+            graphs[name, percent, "selector", 0] = capture(lambda: select(qh, budget, name))
             for splits in (4, 8, 16, 32):
-                actual = sparse(budget, splits, grouped).float().reshape_as(expected)
+                actual = sparse(budget, splits, name).float().reshape_as(expected)
                 masked_error = ((actual - expected).abs().max() / expected.abs().max()).item()
                 assert math.isfinite(masked_error) and masked_error < 0.01, f"{path.name} {name} {masked_error=}"
                 l2 = ((actual.flatten() - dense_output.float().flatten()).norm()
@@ -128,7 +152,7 @@ def run(path, selector, repetitions, flush):
                 graphs[name, percent, "preselected", splits] = capture(
                     lambda: attend(merge.prep_q_rot(q, HKV), blocks, active, splits, grouped))
                 graphs[name, percent, "combined", splits] = capture(
-                    lambda: sparse(budget, splits, grouped))
+                    lambda: sparse(budget, splits, name))
 
     timings = measure(graphs, repetitions, flush)
     rows = []
@@ -146,6 +170,8 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("traces", type=Path, nargs="+")
     parser.add_argument("--repetitions", type=int, default=60)
+    parser.add_argument("--centroids", action="store_true",
+                        help="compare the direct and cascade centroid selectors at 5%")
     args = parser.parse_args()
     if args.repetitions < 1 or torch.cuda.get_device_capability() != (9, 0):
         parser.error("requires Hopper and positive repetitions")
@@ -156,7 +182,7 @@ def main():
     with args.output.open("w", newline="") as output:
         writer = None
         for trace in args.traces:
-            rows = run(trace, selector, args.repetitions, flush)
+            rows = run(trace, selector, args.repetitions, flush, args.centroids)
             if writer is None:
                 writer = csv.DictWriter(output, fieldnames=list(rows[0]))
                 writer.writeheader()
