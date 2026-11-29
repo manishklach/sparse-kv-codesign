@@ -1,0 +1,26 @@
+{
+  "model": "unsloth/Meta-Llama-3.1-8B-Instruct",
+  "revision": "a2856192dd7c25b842431f39c179a6c2c2f627d1",
+  "context": 65536,
+  "layers": [
+    8,
+    24
+  ],
+  "gpu": "NVIDIA H200",
+  "torch": "2.9.1+cu128",
+  "transformers": "4.57.6",
+  "cases": [
+    {
+      "name": "retrieval",
+      "prefill_tokens": 65535,
+      "input_ids_sha256": "ac371fb3d662408529fec92cf28fcfe03320f4995165a0f7fd36582b95fe0b86",
+      "decode_token_id": 83014
+    },
+    {
+      "name": "synthesis",
+      "prefill_tokens": 65535,
+      "input_ids_sha256": "3f90c2fe8d031c903c264bcec4801ee76450b9081b0e0dadbf726306a8867d4a",
+      "decode_token_id": 717
+    }
+  ]
+}

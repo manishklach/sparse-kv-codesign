@@ -57,6 +57,8 @@ The C++ oracle compares exact dense attention-mass ranking, shared Quest-style r
 
 See the [local results and methodology](results/local-oracle/README.md) and the [binary Q/K/V input format](docs/trace-format.md#qkv-input-for-the-offline-oracle) for replaying external traces.
 
+The [64K Llama trace study](results/llama64k/README.md) replays real BF16 Q/K/V captured on one H200. Per-KV-head Quest improved retained mass and output agreement over shared Quest in all eight tested prompt, layer, and budget combinations. The results cover four attention snapshots.
+
 ## Reproduce the GPU experiments
 
 The measured environment used one H200 SXM, CUDA toolkit 12.8, and PyTorch 2.9.1+cu128. The CUDA paths build against the pinned [kv4-hopper checkout](https://github.com/thomaszhang2661/kv4-hopper/tree/a24c3c82dd8067c9df3c7eb41540f2a1ddf9fce4). The Python drivers create inputs, verify outputs, and time native C++/CUDA code.

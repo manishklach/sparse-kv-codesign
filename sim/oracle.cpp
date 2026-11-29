@@ -2,6 +2,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -166,10 +167,20 @@ std::vector<Group> synthetic(std::size_t context, unsigned seed, bool focused)
     return result;
 }
 
-void read_row(std::ifstream& input, Row& row)
+void read_row(std::ifstream& input, Row& row, bool bf16)
 {
-    if (!input.read(reinterpret_cast<char*>(row.data()), dimension * sizeof(float))) {
+    std::array<std::uint16_t, dimension> words;
+    const auto size = bf16 ? sizeof(words) : dimension * sizeof(float);
+    auto* buffer = bf16 ? reinterpret_cast<char*>(words.data()) :
+                         reinterpret_cast<char*>(row.data());
+    if (!input.read(buffer, size)) {
         throw std::runtime_error("short QKV trace");
+    }
+    if (bf16) {
+        for (int d = 0; d < dimension; ++d) {
+            const std::uint32_t bits = static_cast<std::uint32_t>(words[d]) << 16;
+            std::memcpy(&row[d], &bits, sizeof(bits));
+        }
     }
     for (const auto value : row) {
         if (!std::isfinite(value)) {
@@ -178,7 +189,7 @@ void read_row(std::ifstream& input, Row& row)
     }
 }
 
-std::vector<Group> load_trace(const char* path, std::size_t context)
+std::vector<Group> load_trace(const char* path, std::size_t context, bool bf16)
 {
     static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559);
     const std::uint16_t endian = 1;
@@ -193,11 +204,11 @@ std::vector<Group> load_trace(const char* path, std::size_t context)
     for (int group = 0; group < groups; ++group) {
         Queries query{};
         for (auto& row : query) {
-            read_row(input, row);
+            read_row(input, row, bf16);
         }
         result.push_back(build_group(query, context, [&](std::size_t, Row& key, Row& value) {
-            read_row(input, key);
-            read_row(input, value);
+            read_row(input, key, bf16);
+            read_row(input, value, bf16);
         }));
     }
     if (input.peek() != std::char_traits<char>::eof()) {
@@ -341,9 +352,11 @@ int main(int argc, char** argv)
             self_test();
             return 0;
         }
-        const bool trace = argc == 4 && std::string(argv[1]) == "--trace";
+        const bool bf16 = argc == 4 && std::string(argv[1]) == "--trace-bf16";
+        const bool trace = bf16 || (argc == 4 && std::string(argv[1]) == "--trace");
         if (argc != 1 && !trace) {
-            throw std::invalid_argument("usage: kv_oracle [--self-test | --trace PATH CONTEXT]");
+            throw std::invalid_argument("usage: kv_oracle [--self-test | --trace PATH CONTEXT | "
+                                        "--trace-bf16 PATH CONTEXT]");
         }
         std::cout << std::setprecision(10)
                   << "context,workload,seed,budget_percent,selector,pages_per_kv_head,total_pages,"
@@ -355,7 +368,7 @@ int main(int argc, char** argv)
             if (parsed != length.size() || context <= sinks || context > 131072) {
                 throw std::invalid_argument("context must be an integer in [5, 131072]");
             }
-            compare(load_trace(argv[2], context), context, "trace", 0);
+            compare(load_trace(argv[2], context, bf16), context, "trace", 0);
         } else {
             for (const auto context : {65536u, 131072u}) {
                 for (const bool focused : {false, true}) {
