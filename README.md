@@ -2,7 +2,7 @@
 
 Research prototype for hardware–software co-design of sparse 4-bit KV-cache decoding at batch 1. The project compares GPU execution on NVIDIA Hopper with a proposed digital accelerator for page selection and fetch.
 
-**Current status.** A CPU-only traffic model and reproducible synthetic input are available. GPU profiling, measured TPOT, a timing and energy model, and RTL are research milestones.
+**Current status.** The CPU traffic model and the first dense attention baseline on H200 are available. End-to-end TPOT, sparse GPU experiments, a timing and energy model, and RTL are research milestones.
 
 ## Quick start
 
@@ -28,5 +28,6 @@ The example represents one synthetic decode step at 64K context with explicit se
 | [sim/traffic.cpp](sim/traffic.cpp) | C++ trace validation and traffic accounting |
 | [traces/synthetic_64k.json](traces/synthetic_64k.json) | Deterministic smoke-test input |
 | [tests](tests) | Byte accounting and validation tests |
+| [H200 baseline](results/h200-baseline/README.md) | Correctness checks, benchmark results, and reproduction commands |
 
 Read the [design specification](docs/spec.md) before collecting traces or comparing speedups.

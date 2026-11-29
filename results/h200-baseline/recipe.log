@@ -1,0 +1,43 @@
+NVIDIA H200 commit a24c3c82dd8067c9df3c7eb41540f2a1ddf9fce4
+ninja: no work to do.
+ninja: no work to do.
+ninja: no work to do.
+2026-11-29 07:55:46,148 - INFO - core.py:635 - flashinfer.jit: Building JIT module batch_prefill_with_kv_cache_dtype_q_bf16_dtype_kv_bf16_dtype_o_bf16_dtype_idx_i32_head_dim_qk_128_head_dim_vo_128_posenc_0_use_swa_False_use_logits_cap_False_f16qk_False_kv_stride_equal; this can take several minutes on first use.
+flashinfer_bf16        B=  1 S= 16384 page=64      0.0364 ms   1843 GB/s (38%)
+flashinfer_fp8         B=  1 S= 16384 page=64      0.0318 ms   1055 GB/s (22%)
+check fused q prep: max |diff| 9.77e-04 (fp16 rounding); recipe output max |diff| 1.22e-04 -> ok
+ours_nvfp4_kernel      B=  1 S= 16384 splits=16    0.0218 ms    865 GB/s (18%)
+ours_nvfp4_recipe      B=  1 S= 16384 splits=16    0.0457 ms    413 GB/s (9%)
+ours_nvfp4_fused       B=  1 S= 16384 splits=16    0.0293 ms    644 GB/s (13%)
+flashinfer_bf16        B=  1 S= 65536 page=64      0.0838 ms   3204 GB/s (67%)
+flashinfer_fp8         B=  1 S= 65536 page=64      0.0690 ms   1945 GB/s (41%)
+ours_nvfp4_kernel      B=  1 S= 65536 splits=32    0.0418 ms   1807 GB/s (38%)
+ours_nvfp4_recipe      B=  1 S= 65536 splits=16    0.0670 ms   1126 GB/s (23%)
+ours_nvfp4_fused       B=  1 S= 65536 splits=16    0.0499 ms   1514 GB/s (32%)
+flashinfer_bf16        B=  1 S=131072 page=64      0.1440 ms   3727 GB/s (78%)
+flashinfer_fp8         B=  1 S=131072 page=16      0.1164 ms   2305 GB/s (48%)
+ours_nvfp4_kernel      B=  1 S=131072 splits=32    0.0635 ms   2377 GB/s (50%)
+ours_nvfp4_recipe      B=  1 S=131072 splits=32    0.0903 ms   1671 GB/s (35%)
+ours_nvfp4_fused       B=  1 S=131072 splits=32    0.0741 ms   2038 GB/s (42%)
+flashinfer_bf16        B=  8 S= 65536 page=64      0.4981 ms   4311 GB/s (90%)
+flashinfer_fp8         B=  8 S= 65536 page=64      0.3965 ms   2708 GB/s (56%)
+ours_nvfp4_kernel      B=  8 S= 65536 splits=4     0.1870 ms   3229 GB/s (67%)
+ours_nvfp4_recipe      B=  8 S= 65536 splits=4     0.2111 ms   2861 GB/s (60%)
+ours_nvfp4_fused       B=  8 S= 65536 splits=4     0.1929 ms   3131 GB/s (65%)
+wrote /root/kv4-hopper/results/final_table_recipe_H200_sparse_kv_baseline.csv
+
+speedup vs FlashInfer FP8, eager (host launches included); ms in parentheses
+| B | S | flashinfer_bf16 | flashinfer_fp8 | ours_nvfp4_kernel | ours_nvfp4_recipe | ours_nvfp4_fused | ours_int4a_recipe | pr53060_turboquant | fused / kernel |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | 16384 | 0.87x (0.036) | 1.00x (0.032) | 1.46x (0.022) | 0.70x (0.046) | 1.09x (0.029) | - | - | 1.343 |
+| 1 | 65536 | 0.82x (0.084) | 1.00x (0.069) | 1.65x (0.042) | 1.03x (0.067) | 1.38x (0.050) | - | - | 1.193 |
+| 1 | 131072 | 0.81x (0.144) | 1.00x (0.116) | 1.83x (0.064) | 1.29x (0.090) | 1.57x (0.074) | - | - | 1.166 |
+| 8 | 65536 | 0.80x (0.498) | 1.00x (0.397) | 2.12x (0.187) | 1.88x (0.211) | 2.06x (0.193) | - | - | 1.031 |
+
+speedup vs FlashInfer FP8, CUDA graph replay; ms in parentheses
+| B | S | flashinfer_bf16 | flashinfer_fp8 | ours_nvfp4_kernel | ours_nvfp4_recipe | ours_nvfp4_fused | ours_int4a_recipe | pr53060_turboquant | fused / kernel |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | 16384 | 0.86x (0.036) | 1.00x (0.031) | 1.46x (0.021) | 0.78x (0.040) | 1.12x (0.028) | - | - | 1.307 |
+| 1 | 65536 | 0.82x (0.084) | 1.00x (0.069) | 1.64x (0.042) | 1.12x (0.061) | 1.40x (0.049) | - | - | 1.167 |
+| 1 | 131072 | 0.80x (0.144) | 1.00x (0.116) | 1.79x (0.065) | 1.37x (0.084) | 1.61x (0.072) | - | - | 1.108 |
+| 8 | 65536 | 0.80x (0.498) | 1.00x (0.397) | 2.13x (0.186) | 1.92x (0.207) | 2.09x (0.190) | - | - | 1.018 |

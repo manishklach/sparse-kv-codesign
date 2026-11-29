@@ -1,0 +1,9 @@
+Upstream commit a24c3c82dd8067c9df3c7eb41540f2a1ddf9fce4
+name, driver_version, memory.total [MiB]
+NVIDIA H200, 595.112.07, 143771 MiB
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2025 NVIDIA Corporation
+Built on Fri_Feb_21_20:23:50_PST_2025
+Cuda compilation tools, release 12.8, V12.8.93
+Build cuda_12.8.r12.8/compiler.35583870_0
+torch 2.9.1+cu128 flashinfer 0.7.3
