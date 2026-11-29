@@ -6,6 +6,7 @@
 #include <c10/cuda/CUDAGuard.h>
 #include <c10/cuda/CUDAException.h>
 #include <cuda_fp16.h>
+#include <cuda_fp8.h>
 #include <cub/block/block_radix_sort.cuh>
 #include <cub/block/block_scan.cuh>
 #include <math_constants.h>
@@ -178,15 +179,16 @@ std::tuple<at::Tensor, at::Tensor> quest_plan(const at::Tensor& bounds,
     return {output, length};
 }
 
-template<int channels, bool shortlist>
+template<int channels, bool shortlist, bool physical = false>
 __global__ void score_centroids(const __half* means, const __half* query,
-                                const std::int32_t* candidates, float* scores)
+                                const std::int32_t* candidates, float* scores,
+                                const std::int32_t* table = nullptr)
 {
     const int lane = threadIdx.x % warp_size;
     const int head = threadIdx.x / warp_size;
     const int rank = blockIdx.x;
     const int row = head * gridDim.x + rank;
-    const int page = shortlist ? candidates[row] : rank;
+    const int page = physical ? table[rank + 1] : shortlist ? candidates[row] : rank;
     const auto* mean = means + (page * kv_heads + head) * channels;
     float data[channels / warp_size];
     #pragma unroll
@@ -216,7 +218,7 @@ __global__ void score_centroids(const __half* means, const __half* query,
 
 // Sort candidate scores in one block per head. For the final plan scan the
 // selected logical IDs in ascending order so the partial tail stays last.
-template<int items, bool final_plan, bool shortlist = false>
+template<int items, bool final_plan, bool shortlist = false, bool first_pinned = false>
 __global__ void pick_centroids(const float* scores, int row_size,
     const std::int32_t* candidates, const std::int32_t* table, int wanted,
     int tail, int active_tokens, std::int32_t* output, std::int32_t* lengths)
@@ -232,7 +234,7 @@ __global__ void pick_centroids(const float* scores, int row_size,
         const int slot = thread * items + i;
         const auto index = head * row_size + slot;
         keys[i] = slot < row_size ? scores[index] : -CUDART_INF_F;
-        ids[i] = shortlist && slot < row_size ? candidates[index] : slot;
+        ids[i] = shortlist && slot < row_size ? candidates[index] : slot + int(first_pinned);
     }
     Sort(sort_storage).SortDescending(keys, ids);
     if constexpr (!final_plan) {
@@ -268,16 +270,19 @@ __global__ void pick_centroids(const float* scores, int row_size,
         }
         int offset;
         Scan(scan_storage).ExclusiveSum(local_count, offset);
-        auto* row = output + head * (wanted + 1);
+        auto* row = output + head * (wanted + 1 + int(first_pinned));
         #pragma unroll
         for (int i = 0; i < pages_per_thread; ++i) {
             const int page = start + i;
             if (chosen[page]) {
-                row[offset++] = table[page] * kv_heads + head;
+                row[offset++ + int(first_pinned)] = table[page] * kv_heads + head;
             }
         }
         if (thread == 0) {
-            row[wanted] = table[tail] * kv_heads + head;
+            if constexpr (first_pinned) {
+                row[0] = table[0] * kv_heads + head;
+            }
+            row[wanted + int(first_pinned)] = table[tail] * kv_heads + head;
             lengths[head] = active_tokens;
         }
     }
@@ -343,12 +348,111 @@ std::tuple<at::Tensor, at::Tensor> centroid_plan(
     return {output, lengths};
 }
 
+// Only closed pages are scored. The packed writer has finished before this
+// stream-ordered launch, and the newest page stays in the sparse attention plan.
+__global__ void finalize_centroids(const std::uint8_t* packed, const std::int64_t* slots,
+    const int* key_word, const std::uint32_t* key_bits, const int* scale_pos,
+    float tensor_scale, __half* means)
+{
+    const auto slot = slots[blockIdx.x];
+    if (slot < 0 || slot % page_tokens != page_tokens - 1) {
+        return;
+    }
+    const int d = threadIdx.x;
+    const auto entry = (slot / page_tokens) * kv_heads + blockIdx.y;
+    const auto* bytes = packed + entry * 9216;
+    const auto* words = reinterpret_cast<const std::uint32_t*>(bytes);
+    const auto bits = key_bits[d];
+    const auto word = key_word[d];
+    constexpr float magnitudes[8] = {0, 0.5, 1, 1.5, 2, 3, 4, 6};
+    float sum = 0.0f;
+    for (int token = 0; token < page_tokens; ++token) {
+        const auto packed_word = words[token * 16 + word];
+        int code = 0;
+        #pragma unroll
+        for (int bit = 0; bit < 4; ++bit) {
+            code |= ((packed_word >> ((bits >> (5 * bit)) & 31)) & 1) << bit;
+        }
+        __nv_fp8_e4m3 scale;
+        scale.__x = bytes[4096 + scale_pos[token * 8 + d / 16]];
+        const float value = code & 8 ? -magnitudes[code & 7] : magnitudes[code & 7];
+        sum += value * (static_cast<float>(scale) * tensor_scale);
+    }
+    means[entry * dimension + d] = __float2half_rn(sum / page_tokens);
+}
+
+void update_centroids(const at::Tensor& packed, const at::Tensor& slots,
+    const at::Tensor& key_word, const at::Tensor& key_bits, const at::Tensor& scale_pos,
+    float scale, at::Tensor means)
+{
+    TORCH_CHECK(packed.is_cuda() && packed.is_contiguous() && packed.scalar_type() == at::kByte &&
+                    packed.dim() == 3 && packed.size(1) == kv_heads && packed.size(2) == 9216,
+                "expected the 8-head NVFP4 page pool");
+    TORCH_CHECK(slots.device() == packed.device() && slots.is_contiguous() &&
+                    slots.scalar_type() == at::kLong && slots.dim() == 1,
+                "expected contiguous physical slot IDs");
+    TORCH_CHECK(means.device() == packed.device() && means.is_contiguous() &&
+                    means.scalar_type() == at::kHalf &&
+                    means.sizes() == at::IntArrayRef({packed.size(0), kv_heads, dimension}),
+                "expected one centroid per physical page and KV head");
+    for (const auto* map : {&key_word, &key_bits, &scale_pos}) {
+        TORCH_CHECK(map->device() == packed.device() && map->is_contiguous() &&
+                        map->scalar_type() == at::kInt, "invalid NVFP4 packing table");
+    }
+    TORCH_CHECK(key_word.numel() == dimension && key_bits.numel() == dimension &&
+                    scale_pos.numel() == page_tokens * 8, "invalid NVFP4 packing table size");
+    if (slots.numel() == 0) {
+        return;
+    }
+    const c10::cuda::CUDAGuard guard(packed.device());
+    finalize_centroids<<<dim3(slots.numel(), kv_heads), dimension, 0, at::cuda::getCurrentCUDAStream()>>>(
+        packed.data_ptr<std::uint8_t>(), slots.data_ptr<std::int64_t>(),
+        key_word.data_ptr<int>(), reinterpret_cast<const std::uint32_t*>(key_bits.data_ptr<int>()),
+        scale_pos.data_ptr<int>(), scale, reinterpret_cast<__half*>(means.data_ptr<at::Half>()));
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
+}
+
+std::tuple<at::Tensor, at::Tensor> online_centroid_plan(
+    const at::Tensor& means, const at::Tensor& query, const at::Tensor& table, int valid_tokens)
+{
+    TORCH_CHECK(valid_tokens > 0 && valid_tokens <= 1025 * page_tokens, "unsupported context");
+    const int pages = (valid_tokens + page_tokens - 1) / page_tokens;
+    const int budget = (pages + 19) / 20;
+    TORCH_CHECK(budget >= 3, "centroid mode needs at least one optional page");
+    TORCH_CHECK(means.is_cuda() && means.scalar_type() == at::kHalf && means.is_contiguous() &&
+                    means.dim() == 3 && means.size(1) == kv_heads && means.size(2) == dimension,
+                "invalid physical centroid pool");
+    TORCH_CHECK(query.device() == means.device() && query.is_contiguous() &&
+                    query.scalar_type() == at::kHalf && query.sizes() == at::IntArrayRef({1, 8, 8, 128}),
+                "invalid prepared centroid query");
+    TORCH_CHECK(table.device() == means.device() && table.is_contiguous() &&
+                    table.scalar_type() == at::kInt && table.dim() == 2 &&
+                    table.size(0) == 1 && table.size(1) >= pages, "invalid block table");
+    const c10::cuda::CUDAGuard guard(means.device());
+    const auto stream = at::cuda::getCurrentCUDAStream();
+    auto scores = at::empty({kv_heads, pages - 2}, means.options().dtype(at::kFloat));
+    auto output = at::empty({kv_heads, budget}, table.options());
+    auto lengths = at::empty({kv_heads}, table.options());
+    const auto* q = reinterpret_cast<const __half*>(query.data_ptr<at::Half>());
+    const auto* centroids = reinterpret_cast<const __half*>(means.data_ptr<at::Half>());
+    score_centroids<128, false, true><<<pages - 2, kv_heads * warp_size, 0, stream>>>(
+        centroids, q, nullptr, scores.data_ptr<float>(), table.data_ptr<std::int32_t>());
+    pick_centroids<8, true, false, true><<<kv_heads, selection_threads, 0, stream>>>(
+        scores.data_ptr<float>(), pages - 2, nullptr, table.data_ptr<std::int32_t>(),
+        budget - 2, pages - 1, (budget - pages) * page_tokens + valid_tokens,
+        output.data_ptr<std::int32_t>(), lengths.data_ptr<std::int32_t>());
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
+    return {output, lengths};
+}
+
 }  // namespace
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, module)
 {
     module.def("scores", &quest_scores);
     module.def("centroid_plan", &centroid_plan);
+    module.def("update_centroids", &update_centroids);
+    module.def("online_centroid_plan", &online_centroid_plan);
     module.def("plan", &quest_plan, pybind11::arg("bounds"), pybind11::arg("query"),
                pybind11::arg("table"), pybind11::arg("valid_tokens"),
                pybind11::arg("budget"), pybind11::arg("grouped") = false);

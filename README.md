@@ -67,6 +67,8 @@ At a fixed 5% budget, the [page-summary sweep](results/local-nvfp4-sweep/README.
 
 The [CUDA centroid benchmark](results/h200-centroids/README.md) measured those selectors at 5% on H200. Including selection, direct centroids ran in 31.70 µs and the cascade in 37.28 µs, against 45.88 µs for dense NVFP4. Both also improved output agreement over Quest on each replayed snapshot.
 
+The [paired vLLM benchmark](results/vllm-centroid-64k/README.md) tested direct centroids with online updates at batch 1 and 64K. In eager vLLM, median time per output token increased from 10.60 to 11.67 ms. Both modes answered all six held-out prompts correctly by an opening-answer check, and both scored 2/6 on strict first-line exact match.
+
 ## Reproduce the GPU experiments
 
 The measured environment used one H200 SXM, CUDA toolkit 12.8, and PyTorch 2.9.1+cu128. The CUDA paths build against the pinned [kv4-hopper checkout](https://github.com/thomaszhang2661/kv4-hopper/tree/a24c3c82dd8067c9df3c7eb41540f2a1ddf9fce4). The Python drivers create inputs, verify outputs, and time native C++/CUDA code.
