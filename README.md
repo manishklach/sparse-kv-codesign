@@ -71,7 +71,7 @@ The [paired vLLM benchmark](results/vllm-centroid-64k/README.md) tested direct c
 
 The [H200 dispatch profile](results/vllm-centroid-profile/README.md) reproduces the regression on one 64K prompt. Median TPOT was 10.604 ms dense, 10.753 ms with precomputed sparse pages and 11.643 ms online. Paired controls attribute 0.397 ms/token to online metadata maintenance and 0.439 ms/token to live selection. The GPU timelines show shorter sparse decode kernels and larger gaps between launches.
 
-The [CUDA Graph comparison](integrations/README.md#full-model-cuda-graph-comparison-at-64k) prepares dense NVFP4 and online centroid for full-model decode replay. It includes eager controls, live sequence-length and page-update checks, and generated-token parity. H200 graph timing is pending.
+The [four-arm H200 benchmark](results/vllm-graph-64k/README.md) measured 7.126 ms/token for dense NVFP4 and **6.725 ms/token for 5% online centroid** with full-model CUDA Graph replay (5.62% lower). Eager TPOT was 10.560 and 11.464 ms respectively. All 65 generated tokens matched between eager and graph execution within each attention mode.
 
 ## Reproduce the GPU experiments
 

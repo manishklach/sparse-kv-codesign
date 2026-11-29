@@ -1,0 +1,13 @@
+{
+  "median_tpot_ms": {
+    "dense_eager": 10.560117460954643,
+    "centroid_graph": 6.725186499352276,
+    "dense_graph": 7.125952092792431,
+    "centroid_eager": 11.464379805147473
+  },
+  "graph_dense_over_centroid": 1.0595917441811844,
+  "graph_speedup": {
+    "dense": 1.4819237237976537,
+    "centroid": 1.7046932165006345
+  }
+}
